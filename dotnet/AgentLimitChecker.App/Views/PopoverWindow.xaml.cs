@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using AgentLimitChecker.App.ViewModels;
+using AgentLimitChecker.Core.Providers.Codex;
 using AgentLimitChecker.Core.Shell;
 using AgentLimitChecker.Core.Updates;
 using Brush = System.Windows.Media.Brush;
@@ -21,6 +22,7 @@ public partial class PopoverWindow : Window
     private readonly Action? showUpdate;
     private readonly PopoverViewModel model = new();
     private readonly List<(string Label, TextBox Input)> nameInputs = [];
+    private readonly List<(string Id, TextBlock Label, CheckBox Switch)> codexVisibilityFields = [];
     private ShellSnapshot? snapshot;
     private bool updating;
     public bool HideOnDeactivate { get; set; } = true;
@@ -58,6 +60,7 @@ public partial class PopoverWindow : Window
             NotifyWeekly.IsChecked = config.NotifyWeekly;
             NotifyExpiry.IsChecked = config.NotifyResetCreditsExpiry;
             NtfyStatus.Text = PopoverPresentation.NtfyStatus(config);
+            UpdateAccountVisibility(value);
             UpdateNames(value);
         }
         finally { updating = false; }
@@ -84,6 +87,58 @@ public partial class PopoverWindow : Window
         };
         foreach (var (key, color) in colors) Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
         if (model.SettingsOpen) SettingsButton.Background = (Brush)Resources["Hover"];
+    }
+
+    private void UpdateAccountVisibility(ShellSnapshot value)
+    {
+        ClaudeVisible.IsChecked = value.ShowClaude;
+        var accounts = value.DiscoveredCodexAccounts;
+        if (!accounts.Select(a => a.Id).SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
+        {
+            codexVisibilityFields.Clear();
+            CodexVisibilityFields.Children.Clear();
+            foreach (var account in accounts)
+            {
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                var label = new TextBlock
+                {
+                    FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 40, 0), TextWrapping = TextWrapping.Wrap
+                };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "Label");
+                var check = new CheckBox
+                {
+                    Style = (Style)Resources["Switch"], HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                    Tag = account.Label
+                };
+                check.Click += OnCodexAccountVisible;
+                row.Children.Add(label);
+                row.Children.Add(check);
+                CodexVisibilityFields.Children.Add(row);
+                codexVisibilityFields.Add((account.Id, label, check));
+            }
+        }
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            var account = accounts[i];
+            var (_, label, check) = codexVisibilityFields[i];
+            var name = value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
+                ?? CodexHomes.AccountDisplayName(account, accounts);
+            label.Text = name;
+            System.Windows.Automation.AutomationProperties.SetName(check, name);
+            check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(account.Label);
+        }
+    }
+
+    private async void OnClaudeVisible(object sender, RoutedEventArgs e)
+    {
+        if (!updating && controller is not null) await controller.SetClaudeVisible(ClaudeVisible.IsChecked == true);
+    }
+
+    private async void OnCodexAccountVisible(object sender, RoutedEventArgs e)
+    {
+        if (!updating && controller is not null && sender is CheckBox { Tag: string label } check)
+            await controller.SetCodexAccountVisible(label, check.IsChecked == true);
     }
 
     private void UpdateNames(ShellSnapshot value)

@@ -74,6 +74,11 @@ Claude の認証エラーが続く場合は、ポップオーバー表示時に�
 設定ファイルは `%APPDATA%\agent-limit-checker\settings.json` です。
 3.x と同じ JSON を読み、未知のプロパティを保持して部分更新します。
 ntfy と Codex 表示名も部分更新し、ほかの保存済みキーを消しません。
+設定の「表示するアカウント」で、Claude Code と探索で見つかった Codex ホームの表示を切り替えられます。
+`showClaude` は Claude Code を表示するかを示し、既定値は `true` です。
+`hiddenCodexAccounts` には非表示にした Codex ホームのディレクトリ名を保存し、新たに見つかったホームは既定で表示します。
+非表示にしたアカウントの利用状況は取得せず、ntfy 通知の対象からも外します。
+「Codex 表示名」では、表示中の Codex アカウントの名前を編集できます。
 書き込みは同じフォルダーに一時ファイルを作成してから置き換えます。
 ログは `%APPDATA%\agent-limit-checker\logs\agent-limit-checker.log` に記録します。
 

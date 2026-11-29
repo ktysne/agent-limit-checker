@@ -19,7 +19,9 @@ public sealed class SettingsStoreTests
             "notifyWeekly": false,
             "notifyResetCreditsExpiry": false
           },
-          "codexAccountNames": {}
+          "codexAccountNames": {},
+          "showClaude": true,
+          "hiddenCodexAccounts": []
         }
         """.ReplaceLineEndings("\n");
 
@@ -184,7 +186,8 @@ public sealed class SettingsStoreTests
         Assert.Equal("レビュー用", settings.CodexAccountNames[".codex-review"]);
         store.Save(new JsonObject());
 
-        Assert.Equal(FullSettingsJson.Replace("  \"ntfy\":", "  \"checkForUpdatesOnStartup\": true,\n  \"ntfy\":"),
+        Assert.Equal(FullSettingsJson.Replace("  \"ntfy\":", "  \"checkForUpdatesOnStartup\": true,\n  \"ntfy\":")[..^2]
+            + ",\n  \"showClaude\": true,\n  \"hiddenCodexAccounts\": []\n}",
             File.ReadAllText(path, Encoding.UTF8));
     }
 
@@ -252,6 +255,72 @@ public sealed class SettingsStoreTests
     {
         var settings = Normalize("{\"futureOption\":{\"enabled\":true}}");
         Assert.True(settings.AdditionalProperties["futureOption"].GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
+    public void NormalizeSettings_ShowsAllAccountsWhenVisibilitySettingsAreMissing()
+    {
+        var settings = Normalize("{}");
+        Assert.True(settings.ShowClaude);
+        Assert.Empty(settings.HiddenCodexAccounts);
+    }
+
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("0", false)]
+    [InlineData("\"\"", false)]
+    [InlineData("\"false\"", true)]
+    [InlineData("[]", true)]
+    [InlineData("null", true)]
+    public void NormalizeSettings_ClaudeVisibilityUsesStartupCheckTruthiness(string value, bool visible)
+    {
+        var settings = Normalize($"{{\"showClaude\":{value}}}");
+        Assert.Equal(visible, settings.ShowClaude);
+        Assert.DoesNotContain("showClaude", settings.AdditionalProperties.Keys);
+    }
+
+    [Theory]
+    [InlineData("\".codex\"")]
+    [InlineData("42")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void NormalizeSettings_OnlyAnArrayCanHideCodexAccounts(string value)
+    {
+        var settings = Normalize($"{{\"hiddenCodexAccounts\":{value}}}");
+        Assert.Empty(settings.HiddenCodexAccounts);
+        Assert.DoesNotContain("hiddenCodexAccounts", settings.AdditionalProperties.Keys);
+    }
+
+    [Fact]
+    public void NormalizeSettings_HiddenCodexLabelsAreDistinctNonblankStrings()
+    {
+        var settings = Normalize("""
+            {"hiddenCodexAccounts":[".codex"," .codex ","", " ", 42, null, {}, true, ".codex-review"]}
+            """);
+        Assert.Equal([".codex", ".codex-review"], settings.HiddenCodexAccounts);
+        Assert.DoesNotContain("hiddenCodexAccounts", settings.AdditionalProperties.Keys);
+    }
+
+    [Fact]
+    public void Save_ReplacesHiddenLabelsAndKeepsOtherSettings()
+    {
+        using var directory = new ProviderTestDirectory();
+        var path = Path.Combine(directory.Root, "settings.json");
+        File.WriteAllText(path, """
+            {"pollingIntervalSec":60,"codexAccountNames":{".codex":"Main"},"ntfy":{"notifyWeekly":true},"futureOption":42,"hiddenCodexAccounts":[".codex"]}
+            """);
+        var store = new SettingsStore(path);
+
+        store.Save(JsonNode.Parse("""{"showClaude":false,"hiddenCodexAccounts":[".codex-review"]}""") as JsonObject);
+
+        var saved = new SettingsStore(path).Load();
+        Assert.False(saved.ShowClaude);
+        Assert.Equal([".codex-review"], saved.HiddenCodexAccounts);
+        Assert.Equal(60, saved.PollingIntervalSec);
+        Assert.Equal("Main", saved.CodexAccountNames[".codex"]);
+        Assert.True(saved.Ntfy.NotifyWeekly);
+        Assert.Equal(42, saved.AdditionalProperties["futureOption"].GetInt32());
     }
 
     private static AppSettings Normalize(string json) => SettingsStore.Normalize(JsonNode.Parse(json));

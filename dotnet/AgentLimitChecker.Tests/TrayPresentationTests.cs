@@ -93,6 +93,38 @@ public sealed class TrayPresentationTests
     }
 
     [Fact]
+    public void TooltipAndMenuShowAnEmptyStateWhenAllDiscoveredAccountsAreHidden()
+    {
+        var snapshot = Snapshot() with
+        {
+            Settings = new AppSettings { ShowClaude = false, HiddenCodexAccounts = [".codex"] },
+            DiscoveredCodexAccounts = [Default],
+        };
+
+        Assert.Equal("Agent Limit Checker\n表示するアカウントがありません", TrayPresentation.Tooltip(snapshot));
+        var menu = TrayPresentation.Menu(snapshot);
+        Assert.Equal("表示するアカウントがありません", menu[0].Label);
+        Assert.False(menu[0].Enabled);
+        Assert.DoesNotContain(menu, item => item.Command is "claude-login" or "codex-login");
+    }
+
+    [Fact]
+    public void MenuDoesNotOfferToCreateAHiddenDefaultHome()
+    {
+        var review = Account("review", ".codex-review", "レビュー", Success(.5));
+        var snapshot = Snapshot(null, review) with
+        {
+            DiscoveredCodexAccounts = [Default, review.Account],
+            Settings = new AppSettings { HiddenCodexAccounts = [".codex"] },
+        };
+
+        var menu = TrayPresentation.Menu(snapshot);
+        var login = Assert.Single(menu, item => item.Command == "codex-login");
+        Assert.Equal("review", login.Argument);
+        Assert.Equal("codex login レビュー (新しいターミナルで実行)", login.Label);
+    }
+
+    [Fact]
     public void InitialMenuHasDisabledUnknownUsageAndDefaultLogin()
     {
         var menu = TrayPresentation.Menu(Snapshot());

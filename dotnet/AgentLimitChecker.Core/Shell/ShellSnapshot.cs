@@ -14,6 +14,14 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
     CodexAccount CodexDefaultAccount, long FetchedAt, AppSettings Settings, bool AutoLaunchEnabled,
     bool IsPolling, string Theme, string AppVersion, LoginProgress LoginInProgress)
 {
+    public bool ShowClaude => Settings.ShowClaude;
+    public IReadOnlyList<CodexAccount> DiscoveredCodexAccounts { get; init; } = [];
+    public bool ShowCodexLoading => CodexAccounts.Count == 0 &&
+        (DiscoveredCodexAccounts.Count == 0 ? FetchedAt == 0 :
+            DiscoveredCodexAccounts.Any(a => !Settings.HiddenCodexAccounts.Contains(a.Label)));
+    public bool CanCreateDefaultCodexHome => !Settings.HiddenCodexAccounts.Contains(CodexDefaultAccount.Label) &&
+        !DiscoveredCodexAccounts.Any(a => a.IsDefault);
+
     public NotificationSnapshot ToNotificationSnapshot() => new(
         Claude is null ? null : new("claude", "Claude", Claude.Ok, Claude.Data),
         CodexAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray());
@@ -27,6 +35,7 @@ public sealed record TrayMenuItem(string Label = "", string? Command = null, str
 public static class TrayPresentation
 {
     public const string StartupTooltip = "Agent Limit Checker (起動中…)";
+    private const string NoAccounts = "表示するアカウントがありません";
     public static double? Utilization(ServiceResult? service) => service is { Ok: true } ? service.Data?.FiveHour?.Utilization : null;
     public static double? CodexUtilization(ShellSnapshot snapshot)
     {
@@ -54,9 +63,11 @@ public static class TrayPresentation
 
     public static string Tooltip(ShellSnapshot snapshot)
     {
-        var lines = new List<string> { "Agent Limit Checker", ServiceStatusLabel("Claude", snapshot.Claude) };
-        if (snapshot.CodexAccounts.Count == 0) lines.Add(ServiceStatusLabel("Codex", null));
-        else lines.AddRange(snapshot.CodexAccounts.Select(a => ServiceStatusLabel(a.DisplayName, a.Result)));
+        var lines = new List<string> { "Agent Limit Checker" };
+        if (snapshot.ShowClaude) lines.Add(ServiceStatusLabel("Claude", snapshot.Claude));
+        if (snapshot.ShowCodexLoading) lines.Add(ServiceStatusLabel("Codex", null));
+        lines.AddRange(snapshot.CodexAccounts.Select(a => ServiceStatusLabel(a.DisplayName, a.Result)));
+        if (lines.Count == 1) lines.Add(NoAccounts);
         var value = string.Join('\n', lines);
         if (value.Length <= 127) return value;
         var length = char.IsHighSurrogate(value[125]) ? 125 : 126;
@@ -69,14 +80,18 @@ public static class TrayPresentation
     public static IReadOnlyList<TrayMenuItem> Menu(ShellSnapshot snapshot)
     {
         var accounts = snapshot.CodexAccounts;
-        var targets = CodexHomes.CodexLoginTargets(accounts.Select(a => a.Account with { DisplayName = a.DisplayName }).ToArray(), snapshot.CodexDefaultAccount);
-        var items = new List<TrayMenuItem> { UsageMenuItem("Claude", snapshot.Claude) };
-        if (accounts.Count == 0) items.Add(UsageMenuItem("Codex", null));
-        else items.AddRange(accounts.Select(a => UsageMenuItem(a.DisplayName, a.Result)));
+        var targets = CodexHomes.CodexLoginTargets(accounts.Select(a => a.Account with { DisplayName = a.DisplayName }).ToArray(),
+            snapshot.CanCreateDefaultCodexHome ? snapshot.CodexDefaultAccount : null);
+        var items = new List<TrayMenuItem>();
+        if (snapshot.ShowClaude) items.Add(UsageMenuItem("Claude", snapshot.Claude));
+        if (snapshot.ShowCodexLoading) items.Add(UsageMenuItem("Codex", null));
+        items.AddRange(accounts.Select(a => UsageMenuItem(a.DisplayName, a.Result)));
+        if (items.Count == 0) items.Add(new(NoAccounts, Enabled: false));
         items.AddRange([
-            new(Kind: TrayMenuKind.Separator), new("詳細を表示", "details"), new("今すぐ更新", "refresh"),
-            new(Kind: TrayMenuKind.Separator), new("claude login (新しいターミナルで実行)", "claude-login")]);
-        items.AddRange(targets.Select(a => new TrayMenuItem(targets.Count <= 1
+            new(Kind: TrayMenuKind.Separator), new("詳細を表示", "details"), new("今すぐ更新", "refresh")]);
+        if (snapshot.ShowClaude || targets.Count > 0) items.Add(new(Kind: TrayMenuKind.Separator));
+        if (snapshot.ShowClaude) items.Add(new("claude login (新しいターミナルで実行)", "claude-login"));
+        items.AddRange(targets.Select(a => new TrayMenuItem(targets.Count <= 1 && snapshot.DiscoveredCodexAccounts.Count <= 1
             ? "codex login (新しいターミナルで実行)"
             : accounts.All(found => found.Account.Id != a.Id) ? $"codex login {a.Label} (既定ホームを作成)"
             : $"codex login {a.DisplayName} (新しいターミナルで実行)", "codex-login", a.Id)));

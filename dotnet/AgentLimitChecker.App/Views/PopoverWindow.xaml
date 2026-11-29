@@ -195,6 +195,8 @@
     </StackPanel>
    </Grid>
    <ItemsControl ItemsSource="{Binding Services}"/>
+   <TextBlock Text="表示するアカウントがありません。設定で表示するアカウントを選んでください。" FontSize="12" TextWrapping="Wrap"
+              Foreground="{DynamicResource Label}" Margin="0,0,0,12" Visibility="{Binding ShowNoAccounts, Converter={StaticResource BoolVisibility}}"/>
    <Button Content="{Binding DefaultLoginLabel}" Style="{StaticResource TextButton}" HorizontalAlignment="Center" Margin="0,0,0,12" Visibility="{Binding ShowDefaultLogin, Converter={StaticResource BoolVisibility}}" Click="OnDefaultLogin"/>
    <Border x:Name="SettingsPanel" Background="{DynamicResource Panel}" CornerRadius="6" Padding="12,10" Margin="0,0,0,12" Visibility="{Binding SettingsOpen, Converter={StaticResource BoolVisibility}}">
     <StackPanel>
@@ -213,6 +215,16 @@
      </Grid>
      <Button x:Name="CheckUpdatesButton" Content="アップデートを確認" Style="{StaticResource TextButton}" HorizontalAlignment="Left" Click="OnCheckUpdates"/>
      <TextBlock x:Name="UpdateStatus" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource Label}" Margin="0,4,0,8"/>
+     <Border BorderBrush="{DynamicResource FieldBorder}" BorderThickness="0,1,0,0" Margin="0,2,0,8" Padding="0,8,0,0">
+      <StackPanel>
+       <TextBlock Text="表示するアカウント" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,2"/>
+       <Grid Margin="0,0,0,8">
+        <TextBlock Text="Claude Code" FontSize="12" Foreground="{DynamicResource Label}" VerticalAlignment="Center"/>
+        <CheckBox x:Name="ClaudeVisible" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="OnClaudeVisible" AutomationProperties.Name="Claude Code"/>
+       </Grid>
+       <StackPanel x:Name="CodexVisibilityFields"/>
+      </StackPanel>
+     </Border>
      <Border x:Name="NamesGroup" BorderBrush="{DynamicResource FieldBorder}" BorderThickness="0,1,0,0" Margin="0,2,0,8" Padding="0,8,0,0">
       <StackPanel><TextBlock Text="Codex 表示名" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,2"/>
        <StackPanel x:Name="NameFields"/>

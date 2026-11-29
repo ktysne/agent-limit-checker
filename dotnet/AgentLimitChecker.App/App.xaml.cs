@@ -207,6 +207,9 @@ public partial class App : System.Windows.Application
         if (_exiting || _notifyIcon is null) return;
         if (_lastTraySnapshot is { } previousSnapshot && previousSnapshot.FetchedAt == snapshot.FetchedAt &&
             ReferenceEquals(previousSnapshot.CodexAccounts, snapshot.CodexAccounts) &&
+            ReferenceEquals(previousSnapshot.DiscoveredCodexAccounts, snapshot.DiscoveredCodexAccounts) &&
+            previousSnapshot.ShowClaude == snapshot.ShowClaude &&
+            previousSnapshot.Settings.HiddenCodexAccounts.SequenceEqual(snapshot.Settings.HiddenCodexAccounts) &&
             previousSnapshot.Claude == snapshot.Claude && previousSnapshot.AutoLaunchEnabled == snapshot.AutoLaunchEnabled &&
             previousSnapshot.Settings.PollingIntervalSec == snapshot.Settings.PollingIntervalSec) return;
         _lastTraySnapshot = snapshot;

@@ -25,6 +25,7 @@ public sealed class ShellController : IDisposable
     private readonly string version;
     private ServiceResult? claude;
     private IReadOnlyList<AccountResult> accounts = [];
+    private IReadOnlyList<CodexAccount> discoveredAccounts = [];
     private HashSet<string> knownHomes = [];
     private long fetchedAt;
     private long lastAutoLoginAt;
@@ -52,7 +53,8 @@ public sealed class ShellController : IDisposable
     private ShellSnapshot BuildSnapshot() => new(claude, accounts, providers.DefaultAccount(), fetchedAt,
         settings.Load(), autoLaunch.IsEnabled, polling, theme, version,
         new(watchers.ContainsKey("claude"), watchers.Keys.Where(k => k.StartsWith("codex:", StringComparison.Ordinal))
-            .ToDictionary(k => k[6..], _ => true, StringComparer.Ordinal)));
+            .ToDictionary(k => k[6..], _ => true, StringComparer.Ordinal)))
+        { DiscoveredCodexAccounts = discoveredAccounts };
 
     private void Publish() => SnapshotChanged?.Invoke(BuildSnapshot());
 
@@ -67,9 +69,11 @@ public sealed class ShellController : IDisposable
     {
         Task? running = null;
         TaskCompletionSource? done = null;
+        AppSettings configAtStart;
         lock (gate)
         {
             if (disposed) return;
+            configAtStart = settings.Load();
             if (polling) running = refreshTask;
             else
             {
@@ -84,32 +88,53 @@ public sealed class ShellController : IDisposable
             if (running is not null) await running.ConfigureAwait(false);
             return;
         }
-        try { await RunRefreshAsync().ConfigureAwait(false); }
+        try { await RunRefreshAsync(configAtStart).ConfigureAwait(false); }
         finally { done.SetResult(); }
     }
 
-    private async Task RunRefreshAsync()
+    private async Task RunRefreshAsync(AppSettings configAtStart)
     {
         try
         {
             // 探索とプロバイダの同期部分も UI スレッドから離す。
             var discovered = await Task.Run(providers.DiscoverHomes).ConfigureAwait(false);
-            var claudeTask = SettleAsync(providers.FetchClaude);
-            var codexTasks = discovered.Select(a => SettleAsync(() => providers.FetchCodex(a.Home))).ToArray();
+            var claudeTask = SettleAsync(configAtStart, config => config.ShowClaude, providers.FetchClaude);
+            var codexTasks = discovered.Select(a => SettleAsync(configAtStart,
+                config => !config.HiddenCodexAccounts.Contains(a.Label), () => providers.FetchCodex(a.Home))).ToArray();
             await Task.WhenAll(codexTasks.Prepend(claudeTask)).ConfigureAwait(false);
             lock (gate)
             {
                 if (disposed) return;
-                var homes = discovered.Select(a => a.Home).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var config = settings.Load();
+                discoveredAccounts = discovered;
+                var results = new List<(CodexAccount Account, ServiceResult Result)>();
+                var homes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < discovered.Count; i++)
+                {
+                    if (codexTasks[i].Result is not { } result) continue;
+                    var account = discovered[i];
+                    if (config.HiddenCodexAccounts.Contains(account.Label))
+                    {
+                        StopCodex(account.Home);
+                        knownHomes.Remove(account.Home);
+                        continue;
+                    }
+                    homes.Add(account.Home);
+                    results.Add((account, result));
+                }
                 foreach (var home in knownHomes.Except(homes)) StopCodex(home);
                 knownHomes = homes;
-                claude = claudeTask.Result;
-                var results = discovered.Select((a, i) => (a, codexTasks[i].Result)).ToArray();
-                if (results.Length == 0) results = [(providers.DefaultAccount(), new(false, Error: new("codex_home_missing",
-                    "Codex のホームディレクトリが見つかりません (~/.codex*)")))];
+                claude = config.ShowClaude ? claudeTask.Result : null;
+                if (discovered.Count == 0)
+                {
+                    var fallback = providers.DefaultAccount();
+                    if (!config.HiddenCodexAccounts.Contains(fallback.Label))
+                        results.Add((fallback, new(false, Error: new("codex_home_missing",
+                            "Codex のホームディレクトリが見つかりません (~/.codex*)"))));
+                }
                 accounts = Decorate(results);
                 fetchedAt = runtime.NowMilliseconds;
-                reauthPending = IsClaudeAuthError(claude.Error?.Code);
+                reauthPending = IsClaudeAuthError(claude?.Error?.Code);
                 polling = false;
                 notify(BuildSnapshot().ToNotificationSnapshot());
                 Publish();
@@ -127,9 +152,20 @@ public sealed class ShellController : IDisposable
         }
     }
 
-    private async Task<ServiceResult> SettleAsync(Func<Task<UsageSnapshot>> fetch)
+    private async Task<ServiceResult?> SettleAsync(AppSettings configAtStart, Func<AppSettings, bool> isVisible,
+        Func<Task<UsageSnapshot>> fetch)
     {
-        try { return new(true, await Task.Run(fetch).ConfigureAwait(false)); }
+        if (!isVisible(configAtStart)) return null;
+        try
+        {
+            return await Task.Run<ServiceResult?>(async () =>
+            {
+                // プロバイダの同期部分 (app-server の起動など) を gate の外で動かすため、確認と呼び出しの間の切り替えは
+                // 結果を反映するときの再確認と StopCodex で吸収する。
+                lock (gate) { if (disposed || !isVisible(settings.Load())) return null; }
+                return new(true, await fetch().ConfigureAwait(false));
+            }).ConfigureAwait(false);
+        }
         catch (Exception error)
         {
             var code = (error as ProviderException)?.Code ?? "unknown";
@@ -141,13 +177,12 @@ public sealed class ShellController : IDisposable
 
     private IReadOnlyList<AccountResult> Decorate(IReadOnlyList<(CodexAccount Account, ServiceResult Result)> results)
     {
-        var list = results.Select(r => r.Account).ToArray();
         var names = settings.Load().CodexAccountNames;
         var overrides = names.ToDictionary(p => p.Key, p => (object?)p.Value);
         return results.Select(r => new AccountResult(r.Account, r.Result,
-            CodexHomes.AccountDisplayName(r.Account, list, overrides),
+            CodexHomes.AccountDisplayName(r.Account, discoveredAccounts, overrides),
             names.TryGetValue(r.Account.Label, out var custom) && custom.Length > 0 ? custom : null,
-            CodexHomes.AccountDisplayName(r.Account, list))).ToArray();
+            CodexHomes.AccountDisplayName(r.Account, discoveredAccounts))).ToArray();
     }
 
     private void RestartPolling()
@@ -216,18 +251,75 @@ public sealed class ShellController : IDisposable
         }
     }
 
+    public Task SetClaudeVisible(bool visible)
+    {
+        Task? stale;
+        lock (gate)
+        {
+            if (disposed || settings.Load().ShowClaude == visible) return Task.CompletedTask;
+            settings.Save(new JsonObject { ["showClaude"] = visible });
+            stale = polling ? refreshTask : null;
+            if (!visible)
+            {
+                claude = null;
+                reauthPending = false;
+                StopWatcher("claude");
+                notify(BuildSnapshot().ToNotificationSnapshot());
+            }
+            Publish();
+        }
+        return visible ? RefreshAfterAsync(stale) : Task.CompletedTask;
+    }
+
+    public Task SetCodexAccountVisible(string label, bool visible)
+    {
+        Task? stale;
+        lock (gate)
+        {
+            if (disposed || !discoveredAccounts.Any(a => a.Label == label)) return Task.CompletedTask;
+            var hidden = settings.Load().HiddenCodexAccounts.ToList();
+            if (visible ? !hidden.Remove(label) : hidden.Contains(label)) return Task.CompletedTask;
+            if (!visible) hidden.Add(label);
+            settings.Save(new JsonObject
+            {
+                ["hiddenCodexAccounts"] = new JsonArray(hidden.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray())
+            });
+            stale = polling ? refreshTask : null;
+            if (!visible)
+            {
+                accounts = accounts.Where(a => a.Account.Label != label).ToArray();
+                foreach (var account in discoveredAccounts.Where(a => a.Label == label))
+                {
+                    StopWatcher("codex:" + account.Id);
+                    StopCodex(account.Home);
+                    knownHomes.Remove(account.Home);
+                }
+                notify(BuildSnapshot().ToNotificationSnapshot());
+            }
+            Publish();
+        }
+        return visible ? RefreshAfterAsync(stale) : Task.CompletedTask;
+    }
+
+    private async Task RefreshAfterAsync(Task? stale)
+    {
+        if (stale is not null) await stale.ConfigureAwait(false);
+        await RefreshNowAsync().ConfigureAwait(false);
+    }
+
     public void SetTheme(string value)
     {
         lock (gate) { if (!disposed) { theme = value == "dark" ? "dark" : "light"; Publish(); } }
     }
 
-    public CodexAccount ResolveCodexLoginAccount(string? id)
+    public CodexAccount? ResolveCodexLoginAccount(string? id)
     {
         lock (gate)
         {
-            var fallback = providers.DefaultAccount();
-            return accounts.FirstOrDefault(a => a.Account.Id == id)?.Account
-                ?? accounts.FirstOrDefault(a => a.Account.Id == fallback.Id)?.Account ?? fallback;
+            var account = discoveredAccounts.FirstOrDefault(a => a.Id == id)
+                ?? discoveredAccounts.FirstOrDefault(a => a.IsDefault)
+                ?? providers.DefaultAccount();
+            return settings.Load().HiddenCodexAccounts.Contains(account.Label) ? null : account;
         }
     }
 
@@ -239,7 +331,8 @@ public sealed class ShellController : IDisposable
     {
         lock (gate)
         {
-            if (disposed || !CanStartReauth(reauthPending, watchers.ContainsKey("claude"), runtime.NowMilliseconds, lastAutoLoginAt)) return;
+            if (disposed || !settings.Load().ShowClaude ||
+                !CanStartReauth(reauthPending, watchers.ContainsKey("claude"), runtime.NowMilliseconds, lastAutoLoginAt)) return;
             lastAutoLoginAt = runtime.NowMilliseconds;
         }
         await OpenLoginAsync("claude", silent: true).ConfigureAwait(false);
@@ -248,12 +341,15 @@ public sealed class ShellController : IDisposable
     public async Task<bool> OpenLoginAsync(string target, string? accountId = null, bool silent = false)
     {
         target = target == "codex" ? "codex" : "claude";
-        CodexAccount? account = target == "codex" ? ResolveCodexLoginAccount(accountId) : null;
+        CodexAccount? account;
         LoginWatch watch;
-        var key = target == "codex" ? "codex:" + account!.Id : "claude";
+        string key;
         lock (gate)
         {
             if (disposed) return false;
+            account = target == "codex" ? ResolveCodexLoginAccount(accountId) : null;
+            if (target == "codex" ? account is null : !settings.Load().ShowClaude) return false;
+            key = account is not null ? "codex:" + account.Id : "claude";
             try { if (!launcher.Start(target, account, silent)) return false; }
             catch { log("[login] failed to spawn"); return false; }
             StopWatcher(key);
@@ -303,8 +399,7 @@ public sealed class ShellController : IDisposable
         // ログインの完了より前に始まった取得は古い資格情報で動いているので、その完了を待ってから取り直す。
         Task? stale;
         lock (gate) stale = polling ? refreshTask : null;
-        if (stale is not null) await stale.ConfigureAwait(false);
-        await RefreshNowAsync().ConfigureAwait(false);
+        await RefreshAfterAsync(stale).ConfigureAwait(false);
         lock (gate) { if (!disposed) ShowDetailsRequested?.Invoke(); }
     }
 
