@@ -120,7 +120,14 @@ public sealed class ShellController : IDisposable
                         knownHomes.Remove(account.Home);
                         continue;
                     }
-                    if (result is null || generation != visibilityGenerations.GetValueOrDefault("codex:" + account.Label)) continue;
+                    if (result is null) continue;
+                    if (generation != visibilityGenerations.GetValueOrDefault("codex:" + account.Label))
+                    {
+                        // 切り替えをまたいだ取得が起動した app-server は、続けて始まる取得で起動し直す。
+                        StopCodex(account.Home);
+                        knownHomes.Remove(account.Home);
+                        continue;
+                    }
                     homes.Add(account.Home);
                     results.Add((account, result));
                 }
@@ -332,7 +339,7 @@ public sealed class ShellController : IDisposable
                 ?? discoveredAccounts.FirstOrDefault(a => a.IsDefault)
                 ?? providers.DefaultAccount();
             return settings.Load().HiddenCodexAccounts.Contains(account.Label) &&
-                discoveredAccounts.Any(a => a.Label == account.Label) ? null : account;
+                discoveredAccounts.Any(a => a.Id == account.Id) ? null : account;
         }
     }
 

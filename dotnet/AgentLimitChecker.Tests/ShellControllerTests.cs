@@ -143,6 +143,19 @@ public sealed class ShellControllerTests
         Assert.Empty(h.Settings.Load().HiddenCodexAccounts);
     }
 
+    [Fact]
+    public async Task UndiscoveredHiddenDefaultHomeCanBeLoggedInWhenAnotherHomeSharesItsName()
+    {
+        using var h = new Harness();
+        var sameName = h.Default with { Id = h.Default.Id + "-elsewhere", Home = h.Default.Home + "-elsewhere", IsDefault = false };
+        h.Homes = [sameName];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label) });
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Equal(h.Default.Id, h.Controller.ResolveCodexLoginAccount(h.Default.Id)?.Id);
+        Assert.True(await h.Controller.OpenLoginAsync("codex", h.Default.Id));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -173,7 +186,11 @@ public sealed class ShellControllerTests
         await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         if (isClaude) Assert.Null(h.Controller.Snapshot.Claude);
-        else Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+        else
+        {
+            Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+            Assert.Equal(2, h.StoppedHomes.Count(home => home == h.Default.Home));
+        }
         followUp.SetResult(Usage(.8));
         await show.WaitAsync(TimeSpan.FromSeconds(5));
         var result = isClaude ? h.Controller.Snapshot.Claude : Assert.Single(h.Controller.Snapshot.CodexAccounts).Result;
