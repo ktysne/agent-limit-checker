@@ -338,8 +338,10 @@ public sealed class ShellController : IDisposable
             var account = discoveredAccounts.FirstOrDefault(a => a.Id == id)
                 ?? discoveredAccounts.FirstOrDefault(a => a.IsDefault)
                 ?? providers.DefaultAccount();
-            return settings.Load().HiddenCodexAccounts.Contains(account.Label) &&
-                discoveredAccounts.Any(a => a.Id == account.Id) ? null : account;
+            if (!settings.Load().HiddenCodexAccounts.Contains(account.Label)) return account;
+            if (discoveredAccounts.Any(a => a.Id == account.Id)) return null;
+            // 非表示のまま未検出の既定ホームは、既定ホームの作成を選んだときだけ開く。消えた別ホームの ID からは代わりに開かない。
+            return id is null || id == account.Id ? account : null;
         }
     }
 

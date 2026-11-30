@@ -156,6 +156,19 @@ public sealed class ShellControllerTests
         Assert.True(await h.Controller.OpenLoginAsync("codex", h.Default.Id));
     }
 
+    [Fact]
+    public async Task VanishedHomeLoginDoesNotFallBackToHiddenUndiscoveredDefaultHome()
+    {
+        using var h = new Harness();
+        var sameName = h.Default with { Id = h.Default.Id + "-elsewhere", Home = h.Default.Home + "-elsewhere", IsDefault = false };
+        h.Homes = [sameName];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label) });
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Null(h.Controller.ResolveCodexLoginAccount(h.Other.Id));
+        Assert.False(await h.Controller.OpenLoginAsync("codex", h.Other.Id));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
