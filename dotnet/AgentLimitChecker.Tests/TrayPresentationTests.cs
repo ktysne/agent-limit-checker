@@ -125,6 +125,22 @@ public sealed class TrayPresentationTests
     }
 
     [Fact]
+    public void MenuOffersToCreateUndiscoveredHiddenDefaultHome()
+    {
+        var review = Account("review", ".codex-review", "レビュー", Success(.5));
+        var snapshot = Snapshot(null, review) with
+        {
+            DiscoveredCodexAccounts = [review.Account],
+            Settings = new AppSettings { HiddenCodexAccounts = [".codex"] },
+        };
+        var menu = TrayPresentation.Menu(snapshot);
+        Assert.Contains(menu, item => item.Command == "codex-login" && item.Label == "codex login .codex (既定ホームを作成)");
+        var empty = snapshot with { CodexAccounts = [], DiscoveredCodexAccounts = [] };
+        Assert.Equal("codex login .codex (既定ホームを作成)",
+            Assert.Single(TrayPresentation.Menu(empty), item => item.Command == "codex-login").Label);
+    }
+
+    [Fact]
     public void InitialMenuHasDisabledUnknownUsageAndDefaultLogin()
     {
         var menu = TrayPresentation.Menu(Snapshot());

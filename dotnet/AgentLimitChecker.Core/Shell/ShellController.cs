@@ -22,6 +22,7 @@ public sealed class ShellController : IDisposable
     private readonly Action disposeNotifications;
     private readonly Action<string> log;
     private readonly Dictionary<string, LoginWatch> watchers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> visibilityGenerations = new(StringComparer.Ordinal);
     private readonly string version;
     private ServiceResult? claude;
     private IReadOnlyList<AccountResult> accounts = [];
@@ -98,8 +99,8 @@ public sealed class ShellController : IDisposable
         {
             // 探索とプロバイダの同期部分も UI スレッドから離す。
             var discovered = await Task.Run(providers.DiscoverHomes).ConfigureAwait(false);
-            var claudeTask = SettleAsync(configAtStart, config => config.ShowClaude, providers.FetchClaude);
-            var codexTasks = discovered.Select(a => SettleAsync(configAtStart,
+            var claudeTask = SettleAsync(configAtStart, "claude", config => config.ShowClaude, providers.FetchClaude);
+            var codexTasks = discovered.Select(a => SettleAsync(configAtStart, "codex:" + a.Label,
                 config => !config.HiddenCodexAccounts.Contains(a.Label), () => providers.FetchCodex(a.Home))).ToArray();
             await Task.WhenAll(codexTasks.Prepend(claudeTask)).ConfigureAwait(false);
             lock (gate)
@@ -111,20 +112,23 @@ public sealed class ShellController : IDisposable
                 var homes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (var i = 0; i < discovered.Count; i++)
                 {
-                    if (codexTasks[i].Result is not { } result) continue;
                     var account = discovered[i];
+                    var (result, generation) = codexTasks[i].Result;
                     if (config.HiddenCodexAccounts.Contains(account.Label))
                     {
                         StopCodex(account.Home);
                         knownHomes.Remove(account.Home);
                         continue;
                     }
+                    if (result is null || generation != visibilityGenerations.GetValueOrDefault("codex:" + account.Label)) continue;
                     homes.Add(account.Home);
                     results.Add((account, result));
                 }
                 foreach (var home in knownHomes.Except(homes)) StopCodex(home);
                 knownHomes = homes;
-                claude = config.ShowClaude ? claudeTask.Result : null;
+                var (claudeResult, claudeGeneration) = claudeTask.Result;
+                if (!config.ShowClaude) claude = null;
+                else if (claudeGeneration == visibilityGenerations.GetValueOrDefault("claude")) claude = claudeResult;
                 if (discovered.Count == 0)
                 {
                     var fallback = providers.DefaultAccount();
@@ -152,26 +156,31 @@ public sealed class ShellController : IDisposable
         }
     }
 
-    private async Task<ServiceResult?> SettleAsync(AppSettings configAtStart, Func<AppSettings, bool> isVisible,
-        Func<Task<UsageSnapshot>> fetch)
+    private async Task<(ServiceResult? Result, int Generation)> SettleAsync(AppSettings configAtStart, string key,
+        Func<AppSettings, bool> isVisible, Func<Task<UsageSnapshot>> fetch)
     {
-        if (!isVisible(configAtStart)) return null;
+        if (!isVisible(configAtStart)) return (null, -1);
+        var generation = -1;
         try
         {
-            return await Task.Run<ServiceResult?>(async () =>
+            return await Task.Run<(ServiceResult?, int)>(async () =>
             {
                 // プロバイダの同期部分 (app-server の起動など) を gate の外で動かすため、確認と呼び出しの間の切り替えは
-                // 結果を反映するときの再確認と StopCodex で吸収する。
-                lock (gate) { if (disposed || !isVisible(settings.Load())) return null; }
-                return new(true, await fetch().ConfigureAwait(false));
+                // 結果を反映するときの世代の照合と StopCodex で吸収する。
+                lock (gate)
+                {
+                    if (disposed || !isVisible(settings.Load())) return (null, -1);
+                    generation = visibilityGenerations.GetValueOrDefault(key);
+                }
+                return (new ServiceResult(true, await fetch().ConfigureAwait(false)), generation);
             }).ConfigureAwait(false);
         }
         catch (Exception error)
         {
             var code = (error as ProviderException)?.Code ?? "unknown";
             log("[poll] provider failed " + code);
-            return new(false, Error: new(code, error is ProviderException ? error.Message : "利用状況の取得に失敗しました。",
-                (error as ClaudeProviderException)?.RetryAfter));
+            return (new(false, Error: new(code, error is ProviderException ? error.Message : "利用状況の取得に失敗しました。",
+                (error as ClaudeProviderException)?.RetryAfter)), generation);
         }
     }
 
@@ -258,6 +267,7 @@ public sealed class ShellController : IDisposable
         {
             if (disposed || settings.Load().ShowClaude == visible) return Task.CompletedTask;
             settings.Save(new JsonObject { ["showClaude"] = visible });
+            visibilityGenerations["claude"] = visibilityGenerations.GetValueOrDefault("claude") + 1;
             stale = polling ? refreshTask : null;
             if (!visible)
             {
@@ -276,7 +286,7 @@ public sealed class ShellController : IDisposable
         Task? stale;
         lock (gate)
         {
-            if (disposed || !discoveredAccounts.Any(a => a.Label == label)) return Task.CompletedTask;
+            if (disposed || (!visible && !discoveredAccounts.Any(a => a.Label == label))) return Task.CompletedTask;
             var hidden = settings.Load().HiddenCodexAccounts.ToList();
             if (visible ? !hidden.Remove(label) : hidden.Contains(label)) return Task.CompletedTask;
             if (!visible) hidden.Add(label);
@@ -284,6 +294,8 @@ public sealed class ShellController : IDisposable
             {
                 ["hiddenCodexAccounts"] = new JsonArray(hidden.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray())
             });
+            var key = "codex:" + label;
+            visibilityGenerations[key] = visibilityGenerations.GetValueOrDefault(key) + 1;
             stale = polling ? refreshTask : null;
             if (!visible)
             {
@@ -319,7 +331,8 @@ public sealed class ShellController : IDisposable
             var account = discoveredAccounts.FirstOrDefault(a => a.Id == id)
                 ?? discoveredAccounts.FirstOrDefault(a => a.IsDefault)
                 ?? providers.DefaultAccount();
-            return settings.Load().HiddenCodexAccounts.Contains(account.Label) ? null : account;
+            return settings.Load().HiddenCodexAccounts.Contains(account.Label) &&
+                discoveredAccounts.Any(a => a.Label == account.Label) ? null : account;
         }
     }
 

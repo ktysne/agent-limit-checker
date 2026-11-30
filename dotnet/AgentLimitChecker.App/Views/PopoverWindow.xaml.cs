@@ -93,11 +93,13 @@ public partial class PopoverWindow : Window
     {
         ClaudeVisible.IsChecked = value.ShowClaude;
         var accounts = value.DiscoveredCodexAccounts;
-        if (!accounts.Select(a => a.Id).SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
+        var labels = accounts.Select(a => a.Label).Concat(value.Settings.HiddenCodexAccounts
+            .Where(label => accounts.All(a => a.Label != label))).ToArray();
+        if (!labels.SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
         {
             codexVisibilityFields.Clear();
             CodexVisibilityFields.Children.Clear();
-            foreach (var account in accounts)
+            foreach (var accountLabel in labels)
             {
                 var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
                 var label = new TextBlock
@@ -109,24 +111,25 @@ public partial class PopoverWindow : Window
                 var check = new CheckBox
                 {
                     Style = (Style)Resources["Switch"], HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                    Tag = account.Label
+                    Tag = accountLabel
                 };
                 check.Click += OnCodexAccountVisible;
                 row.Children.Add(label);
                 row.Children.Add(check);
                 CodexVisibilityFields.Children.Add(row);
-                codexVisibilityFields.Add((account.Id, label, check));
+                codexVisibilityFields.Add((accountLabel, label, check));
             }
         }
-        for (var i = 0; i < accounts.Count; i++)
+        for (var i = 0; i < labels.Length; i++)
         {
-            var account = accounts[i];
+            var account = accounts.FirstOrDefault(a => a.Label == labels[i]);
             var (_, label, check) = codexVisibilityFields[i];
-            var name = value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
+            var name = account is null ? labels[i] + " (見つかりません)" :
+                value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
                 ?? CodexHomes.AccountDisplayName(account, accounts);
             label.Text = name;
             System.Windows.Automation.AutomationProperties.SetName(check, name);
-            check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(account.Label);
+            check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(labels[i]);
         }
     }
 

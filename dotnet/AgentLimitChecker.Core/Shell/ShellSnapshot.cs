@@ -19,8 +19,7 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
     public bool ShowCodexLoading => CodexAccounts.Count == 0 &&
         (DiscoveredCodexAccounts.Count == 0 ? FetchedAt == 0 :
             DiscoveredCodexAccounts.Any(a => !Settings.HiddenCodexAccounts.Contains(a.Label)));
-    public bool CanCreateDefaultCodexHome => !Settings.HiddenCodexAccounts.Contains(CodexDefaultAccount.Label) &&
-        !DiscoveredCodexAccounts.Any(a => a.IsDefault);
+    public bool CanCreateDefaultCodexHome => !DiscoveredCodexAccounts.Any(a => a.IsDefault);
 
     public NotificationSnapshot ToNotificationSnapshot() => new(
         Claude is null ? null : new("claude", "Claude", Claude.Ok, Claude.Data),
@@ -91,7 +90,8 @@ public static class TrayPresentation
             new(Kind: TrayMenuKind.Separator), new("詳細を表示", "details"), new("今すぐ更新", "refresh")]);
         if (snapshot.ShowClaude || targets.Count > 0) items.Add(new(Kind: TrayMenuKind.Separator));
         if (snapshot.ShowClaude) items.Add(new("claude login (新しいターミナルで実行)", "claude-login"));
-        items.AddRange(targets.Select(a => new TrayMenuItem(targets.Count <= 1 && snapshot.DiscoveredCodexAccounts.Count <= 1
+        items.AddRange(targets.Select(a => new TrayMenuItem(targets.Count <= 1 && snapshot.DiscoveredCodexAccounts.Count <= 1 &&
+            !(snapshot.CanCreateDefaultCodexHome && snapshot.Settings.HiddenCodexAccounts.Contains(a.Label))
             ? "codex login (新しいターミナルで実行)"
             : accounts.All(found => found.Account.Id != a.Id) ? $"codex login {a.Label} (既定ホームを作成)"
             : $"codex login {a.DisplayName} (新しいターミナルで実行)", "codex-login", a.Id)));
