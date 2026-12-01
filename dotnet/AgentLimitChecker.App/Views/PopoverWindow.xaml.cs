@@ -22,7 +22,7 @@ public partial class PopoverWindow : Window
     private readonly Action? showUpdate;
     private readonly PopoverViewModel model = new();
     private readonly List<(string Label, TextBox Input)> nameInputs = [];
-    private readonly List<(string Id, TextBlock Label, CheckBox Switch)> codexVisibilityFields = [];
+    private readonly List<(string Id, TextBlock Label, TextBlock Supplement, CheckBox Switch)> codexVisibilityFields = [];
     private ShellSnapshot? snapshot;
     private bool updating;
     public bool HideOnDeactivate { get; set; } = true;
@@ -95,39 +95,55 @@ public partial class PopoverWindow : Window
         var accounts = value.DiscoveredCodexAccounts;
         var labels = accounts.Select(a => a.Label).Concat(value.Settings.HiddenCodexAccounts
             .Where(label => accounts.All(a => a.Label != label))).ToArray();
+        var missingLabels = labels.Where(label => accounts.All(a => a.Label != label));
+        var bridgeSupplements = BridgeAccountUsage.GetSupplements(accounts, missingLabels,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         if (!labels.SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
         {
             codexVisibilityFields.Clear();
             CodexVisibilityFields.Children.Clear();
             foreach (var accountLabel in labels)
             {
-                var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                var row = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+                var primary = new Grid();
                 var label = new TextBlock
                 {
                     FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 40, 0), TextWrapping = TextWrapping.Wrap
                 };
                 label.SetResourceReference(TextBlock.ForegroundProperty, "Label");
+                var supplement = new TextBlock
+                {
+                    FontSize = 10, LineHeight = 13.5, Margin = new Thickness(0, 1, 40, 0),
+                    TextWrapping = TextWrapping.Wrap
+                };
                 var check = new CheckBox
                 {
                     Style = (Style)Resources["Switch"], HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                     Tag = accountLabel
                 };
                 check.Click += OnCodexAccountVisible;
-                row.Children.Add(label);
-                row.Children.Add(check);
+                primary.Children.Add(label);
+                primary.Children.Add(check);
+                row.Children.Add(primary);
+                row.Children.Add(supplement);
                 CodexVisibilityFields.Children.Add(row);
-                codexVisibilityFields.Add((accountLabel, label, check));
+                codexVisibilityFields.Add((accountLabel, label, supplement, check));
             }
         }
         for (var i = 0; i < labels.Length; i++)
         {
             var account = accounts.FirstOrDefault(a => a.Label == labels[i]);
-            var (_, label, check) = codexVisibilityFields[i];
+            var (_, label, supplement, check) = codexVisibilityFields[i];
             var name = account is null ? labels[i] + " (見つかりません)" :
                 value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
                 ?? CodexHomes.AccountDisplayName(account, accounts);
+            var supplementText = bridgeSupplements.GetValueOrDefault(labels[i]);
             label.Text = name;
+            supplement.Text = supplementText ?? "";
+            supplement.Visibility = string.IsNullOrEmpty(supplementText) ? Visibility.Collapsed : Visibility.Visible;
+            supplement.SetResourceReference(TextBlock.ForegroundProperty,
+                supplementText?.Contains("(定義で無効)", StringComparison.Ordinal) == true ? "ErrorTitle" : "Muted");
             System.Windows.Automation.AutomationProperties.SetName(check, name);
             check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(labels[i]);
         }
