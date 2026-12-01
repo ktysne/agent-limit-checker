@@ -89,6 +89,10 @@ public sealed class BridgeAccountUsageTests
             Assert.True(expected.GetProperty("status").GetString() == result.Status.ToString().ToLowerInvariant(), name);
             Assert.True(expected.GetProperty("reason").GetString() == result.Reason, name);
             Assert.True(expected.GetProperty("codex_home").GetString() == result.CodexHome, name);
+            var homeRelative = expected.GetProperty("home_relative").GetString();
+            var userHome = Path.Combine(Path.GetTempPath(), "bridge-contract-home");
+            var expectedHome = homeRelative is null ? null : CodexHomes.NormalizeHomePath(Path.Combine(userHome, homeRelative));
+            Assert.True(expectedHome == BridgeAccountUsage.NormalizeCodexHome(result.CodexHome, userHome), name);
         }
     }
 

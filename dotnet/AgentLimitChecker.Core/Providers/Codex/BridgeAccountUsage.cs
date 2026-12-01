@@ -97,12 +97,18 @@ public static class BridgeAccountUsage
         return uses.Count == 0 ? null : string.Join(" ・ ", uses);
     }
 
-    private static string? NormalizeCodexHome(string? codexHome, string userHome)
+    /// <summary>定義の codex_home を展開して正規化する。絶対パスにならない値は null を返す。</summary>
+    public static string? NormalizeCodexHome(string? codexHome, string userHome)
     {
         if (string.IsNullOrWhiteSpace(codexHome)) return null;
-        var expanded = codexHome.StartsWith("~/", StringComparison.Ordinal)
-            ? Path.Combine(userHome, codexHome[2..])
-            : codexHome;
+        // 展開の規則は bridge のラッパーと同じにする(TestData/BridgeDefinitions/README.md)。
+        var home = userHome.Replace('\\', '/');
+        var expanded = codexHome.Replace('\\', '/');
+        if (expanded == "~") expanded = home;
+        else if (expanded.StartsWith("~/", StringComparison.Ordinal)) expanded = home + "/" + expanded[2..];
+        expanded = expanded.Replace("$USERPROFILE", home, StringComparison.Ordinal)
+            .Replace("%USERPROFILE%", home, StringComparison.Ordinal);
+        if (!Path.IsPathFullyQualified(expanded)) return null;
         try { return CodexHomes.NormalizeHomePath(expanded); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
