@@ -75,6 +75,9 @@ Claude の認証エラーが続く場合は、ポップオーバー表示時に�
 3.x と同じ JSON を読み、未知のプロパティを保持して部分更新します。
 ntfy と Codex 表示名も部分更新し、ほかの保存済みキーを消しません。
 設定の「表示するアカウント」で、Claude Code と探索で見つかった Codex ホームの表示を切り替えられます。
+設定パネルは、claude-codex-bridge がユーザーホームの `.claude/gpt-agents/` に置く `impl-hard`、`impl-standard`、`impl-light`、`codex-subagent`、`codex-review` の定義から `codex_home`、`codex_enabled`、`codex_model` を読み、該当する Codex ホームの行に用途を補足します。
+そのホームを使う用途の定義がすべて `codex_enabled: false` または `codex_model` 未設定の場合は「(定義で無効)」を付けます。
+この補足は判断材料として表示し、アカウントの表示設定は自動で切り替えません。
 `showClaude` は Claude Code を表示するかを示し、既定値は `true` です。
 `hiddenCodexAccounts` には非表示にした Codex ホームのディレクトリ名を保存し、新たに見つかったホームは既定で表示します。
 非表示のホームが見つからなくなった場合も、設定から再び表示できます。

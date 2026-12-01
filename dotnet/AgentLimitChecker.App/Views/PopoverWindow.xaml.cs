@@ -22,9 +22,11 @@ public partial class PopoverWindow : Window
     private readonly Action? showUpdate;
     private readonly PopoverViewModel model = new();
     private readonly List<(string Label, TextBox Input)> nameInputs = [];
-    private readonly List<(string Id, TextBlock Label, CheckBox Switch)> codexVisibilityFields = [];
+    private readonly List<(string Id, TextBlock Label, TextBlock Supplement, CheckBox Switch)> codexVisibilityFields = [];
     private ShellSnapshot? snapshot;
     private bool updating;
+    private IReadOnlyDictionary<string, string> bridgeSupplements = new Dictionary<string, string>();
+    private int bridgeReadVersion;
     public bool HideOnDeactivate { get; set; } = true;
     public event Action? HideRequested;
 
@@ -38,6 +40,7 @@ public partial class PopoverWindow : Window
         DataContext = model;
         if (updates is not null) updates.Changed += OnUpdateChanged;
         Closed += (_, _) => { if (updates is not null) updates.Changed -= OnUpdateChanged; };
+        IsVisibleChanged += (_, _) => { if (snapshot is not null) RefreshBridgeSupplements(snapshot); };
     }
 
     public void UpdateSnapshot(ShellSnapshot value, double? now = null)
@@ -64,12 +67,48 @@ public partial class PopoverWindow : Window
             UpdateNames(value);
         }
         finally { updating = false; }
+        RefreshBridgeSupplements(value);
     }
 
     public void OpenSettings(bool open)
     {
         model.SettingsOpen = open;
         SettingsButton.Background = open ? (Brush)Resources["Hover"] : Brushes.Transparent;
+        if (snapshot is not null) RefreshBridgeSupplements(snapshot);
+    }
+
+    // 定義ファイルは UI スレッドの外で読む。読み始めるのは、補足が見える設定パネルを表示しているあいだだけである。
+    // 設定パネルを閉じるかポップオーバーを隠したら補足を消し、開き直したときに変更前の内容を出さない。
+    private async void RefreshBridgeSupplements(ShellSnapshot value)
+    {
+        var version = ++bridgeReadVersion;
+        if (!model.SettingsOpen || !IsVisible)
+        {
+            if (bridgeSupplements.Count > 0) ApplyBridgeSupplements(new Dictionary<string, string>());
+            return;
+        }
+        var accounts = value.DiscoveredCodexAccounts;
+        var missingLabels = value.Settings.HiddenCodexAccounts
+            .Where(label => accounts.All(a => a.Label != label)).ToArray();
+        var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        IReadOnlyDictionary<string, string> supplements;
+        try { supplements = await Task.Run(() => BridgeAccountUsage.GetSupplements(accounts, missingLabels, userHome)); }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return;
+        }
+        // 待つあいだに次の読み取りが始まったか、設定パネルを閉じたか隠したときは、古い結果を当てない。
+        if (version == bridgeReadVersion) ApplyBridgeSupplements(supplements);
+    }
+
+    private void ApplyBridgeSupplements(IReadOnlyDictionary<string, string> supplements)
+    {
+        bridgeSupplements = supplements;
+        if (snapshot is null) return;
+        var wasUpdating = updating;
+        updating = true;
+        try { UpdateAccountVisibility(snapshot); }
+        finally { updating = wasUpdating; }
     }
 
     private void ApplyTheme(string theme)
@@ -101,33 +140,47 @@ public partial class PopoverWindow : Window
             CodexVisibilityFields.Children.Clear();
             foreach (var accountLabel in labels)
             {
-                var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                var row = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+                var primary = new Grid();
                 var label = new TextBlock
                 {
                     FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 40, 0), TextWrapping = TextWrapping.Wrap
                 };
                 label.SetResourceReference(TextBlock.ForegroundProperty, "Label");
+                var supplement = new TextBlock
+                {
+                    FontSize = 10, LineHeight = 13.5, Margin = new Thickness(0, 1, 40, 0),
+                    TextWrapping = TextWrapping.Wrap
+                };
                 var check = new CheckBox
                 {
                     Style = (Style)Resources["Switch"], HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                     Tag = accountLabel
                 };
                 check.Click += OnCodexAccountVisible;
-                row.Children.Add(label);
-                row.Children.Add(check);
+                primary.Children.Add(label);
+                primary.Children.Add(check);
+                row.Children.Add(primary);
+                row.Children.Add(supplement);
                 CodexVisibilityFields.Children.Add(row);
-                codexVisibilityFields.Add((accountLabel, label, check));
+                codexVisibilityFields.Add((accountLabel, label, supplement, check));
             }
         }
         for (var i = 0; i < labels.Length; i++)
         {
-            var account = accounts.FirstOrDefault(a => a.Label == labels[i]);
-            var (_, label, check) = codexVisibilityFields[i];
+            // 行は検出したアカウントの順に並び、その後ろに見つからないラベルが続く。
+            var account = i < accounts.Count ? accounts[i] : null;
+            var (_, label, supplement, check) = codexVisibilityFields[i];
             var name = account is null ? labels[i] + " (見つかりません)" :
                 value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
                 ?? CodexHomes.AccountDisplayName(account, accounts);
+            var supplementText = bridgeSupplements.GetValueOrDefault(account?.Id ?? labels[i]);
             label.Text = name;
+            supplement.Text = supplementText ?? "";
+            supplement.Visibility = string.IsNullOrEmpty(supplementText) ? Visibility.Collapsed : Visibility.Visible;
+            supplement.SetResourceReference(TextBlock.ForegroundProperty,
+                supplementText?.Contains("(定義で無効)", StringComparison.Ordinal) == true ? "ErrorTitle" : "Muted");
             System.Windows.Automation.AutomationProperties.SetName(check, name);
             check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(labels[i]);
         }
