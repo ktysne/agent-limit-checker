@@ -173,6 +173,34 @@ public sealed class BridgeAccountUsageTests
         Assert.Equal("bridge: サブエージェント", supplements[account.Label]);
     }
 
+    [Fact]
+    public void GetSupplements_UsesTheFirstAccountWhenTwoHomesShareALabel()
+    {
+        using var dir = new ProviderTestDirectory();
+        var inUserHome = Path.Combine(dir.Root, ".codex");
+        var external = Path.Combine(dir.Root, "accounts", ".codex");
+        Directory.CreateDirectory(inUserHome);
+        Directory.CreateDirectory(external);
+        var definitions = Path.Combine(dir.Root, ".claude", "gpt-agents");
+        WriteDefinition(definitions, "codex-review", null, external.Replace('\\', '/'), "model");
+
+        var externalFirst = BridgeAccountUsage.GetSupplements([Account(external), Account(inUserHome)], [], dir.Root);
+        var userHomeFirst = BridgeAccountUsage.GetSupplements([Account(inUserHome), Account(external)], [], dir.Root);
+
+        Assert.Equal("bridge: レビュー", externalFirst[".codex"]);
+        Assert.Empty(userHomeFirst);
+    }
+
+    [Fact]
+    public void NormalizeCodexHome_TreatsGitBashDrivePathsLikeWindowsPaths()
+    {
+        var userHome = Path.Combine(Path.GetTempPath(), "bridge-home");
+
+        Assert.Equal(CodexHomes.NormalizeHomePath(@"E:\Accounts\.codex"),
+            BridgeAccountUsage.NormalizeCodexHome("/e/Accounts/.codex", userHome));
+        Assert.Null(BridgeAccountUsage.NormalizeCodexHome("relative/.codex", userHome));
+    }
+
     private static CodexAccount Account(string home) => new(
         CodexHomes.NormalizeHomePath(home), Path.GetFileName(home), home, Path.Combine(home, "auth.json"), false);
 

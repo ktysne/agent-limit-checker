@@ -70,6 +70,7 @@ public partial class PopoverWindow : Window
     {
         model.SettingsOpen = open;
         SettingsButton.Background = open ? (Brush)Resources["Hover"] : Brushes.Transparent;
+        if (open && snapshot is not null) UpdateAccountVisibility(snapshot);
     }
 
     private void ApplyTheme(string theme)
@@ -96,8 +97,11 @@ public partial class PopoverWindow : Window
         var labels = accounts.Select(a => a.Label).Concat(value.Settings.HiddenCodexAccounts
             .Where(label => accounts.All(a => a.Label != label))).ToArray();
         var missingLabels = labels.Where(label => accounts.All(a => a.Label != label));
-        var bridgeSupplements = BridgeAccountUsage.GetSupplements(accounts, missingLabels,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        // 定義ファイルは、補足が見える設定パネルを開いているあいだだけ読む。
+        var bridgeSupplements = model.SettingsOpen
+            ? BridgeAccountUsage.GetSupplements(accounts, missingLabels,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            : new Dictionary<string, string>();
         if (!labels.SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
         {
             codexVisibilityFields.Clear();

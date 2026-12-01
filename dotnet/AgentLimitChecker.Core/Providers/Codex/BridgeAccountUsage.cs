@@ -63,14 +63,17 @@ public static class BridgeAccountUsage
         }
 
         var supplements = new Dictionary<string, string>();
+        // 設定パネルの行はラベルで決まり、同名のホームは先頭を指す。補足も同じアカウントのものにする。
+        var seenLabels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var account in accounts)
         {
+            if (!seenLabels.Add(account.Label)) continue;
             var supplement = SupplementForHome(definitions, account.Home, userHome);
             if (supplement is not null) supplements[account.Label] = supplement;
         }
         foreach (var label in missingAccountLabels)
         {
-            if (supplements.ContainsKey(label)) continue;
+            if (!seenLabels.Add(label)) continue;
             var supplement = SupplementForHome(definitions, Path.Combine(userHome, label), userHome);
             if (supplement is not null) supplements[label] = supplement;
         }
@@ -108,6 +111,8 @@ public static class BridgeAccountUsage
         else if (expanded.StartsWith("~/", StringComparison.Ordinal)) expanded = home + "/" + expanded[2..];
         expanded = expanded.Replace("$USERPROFILE", home, StringComparison.Ordinal)
             .Replace("%USERPROFILE%", home, StringComparison.Ordinal);
+        // Git Bash の表記(/e/...)は、ラッパーが cygpath で E:/... と同じホームに解決する。
+        expanded = Regex.Replace(expanded, "^/([A-Za-z])/", "$1:/");
         if (!Path.IsPathFullyQualified(expanded)) return null;
         try { return CodexHomes.NormalizeHomePath(expanded); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
