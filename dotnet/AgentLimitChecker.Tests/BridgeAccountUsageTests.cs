@@ -111,7 +111,7 @@ public sealed class BridgeAccountUsageTests
         var account = Account(codexHome);
         var supplements = BridgeAccountUsage.GetSupplements([account], [], dir.Root);
 
-        Assert.Equal("bridge: サブエージェント ・ bridge: レビュー(定義で無効)", supplements[account.Label]);
+        Assert.Equal("bridge: サブエージェント ・ bridge: レビュー(定義で無効)", supplements[account.Id]);
     }
 
     [Fact]
@@ -170,11 +170,11 @@ public sealed class BridgeAccountUsageTests
         var account = Account(codexHome);
         var supplements = BridgeAccountUsage.GetSupplements([account], [], dir.Root);
 
-        Assert.Equal("bridge: サブエージェント", supplements[account.Label]);
+        Assert.Equal("bridge: サブエージェント", supplements[account.Id]);
     }
 
     [Fact]
-    public void GetSupplements_UsesTheFirstAccountWhenTwoHomesShareALabel()
+    public void GetSupplements_KeysDetectedAccountsByHomeWhenTwoHomesShareALabel()
     {
         using var dir = new ProviderTestDirectory();
         var inUserHome = Path.Combine(dir.Root, ".codex");
@@ -187,8 +187,9 @@ public sealed class BridgeAccountUsageTests
         var externalFirst = BridgeAccountUsage.GetSupplements([Account(external), Account(inUserHome)], [], dir.Root);
         var userHomeFirst = BridgeAccountUsage.GetSupplements([Account(inUserHome), Account(external)], [], dir.Root);
 
-        Assert.Equal("bridge: レビュー", externalFirst[".codex"]);
-        Assert.Empty(userHomeFirst);
+        var expected = new Dictionary<string, string> { [CodexHomes.NormalizeHomePath(external)] = "bridge: レビュー" };
+        Assert.Equal(expected, externalFirst);
+        Assert.Equal(expected, userHomeFirst);
     }
 
     [Fact]

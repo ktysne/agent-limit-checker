@@ -25,6 +25,8 @@ public partial class PopoverWindow : Window
     private readonly List<(string Id, TextBlock Label, TextBlock Supplement, CheckBox Switch)> codexVisibilityFields = [];
     private ShellSnapshot? snapshot;
     private bool updating;
+    private IReadOnlyDictionary<string, string> bridgeSupplements = new Dictionary<string, string>();
+    private int bridgeReadVersion;
     public bool HideOnDeactivate { get; set; } = true;
     public event Action? HideRequested;
 
@@ -38,6 +40,7 @@ public partial class PopoverWindow : Window
         DataContext = model;
         if (updates is not null) updates.Changed += OnUpdateChanged;
         Closed += (_, _) => { if (updates is not null) updates.Changed -= OnUpdateChanged; };
+        IsVisibleChanged += (_, _) => { if (snapshot is not null) RefreshBridgeSupplements(snapshot); };
     }
 
     public void UpdateSnapshot(ShellSnapshot value, double? now = null)
@@ -64,13 +67,37 @@ public partial class PopoverWindow : Window
             UpdateNames(value);
         }
         finally { updating = false; }
+        RefreshBridgeSupplements(value);
     }
 
     public void OpenSettings(bool open)
     {
         model.SettingsOpen = open;
         SettingsButton.Background = open ? (Brush)Resources["Hover"] : Brushes.Transparent;
-        if (open && snapshot is not null) UpdateAccountVisibility(snapshot);
+        if (snapshot is not null) RefreshBridgeSupplements(snapshot);
+    }
+
+    // 定義ファイルは UI スレッドの外で読む。読み始めるのは、補足が見える設定パネルを表示しているあいだだけである。
+    private async void RefreshBridgeSupplements(ShellSnapshot value)
+    {
+        if (!model.SettingsOpen || !IsVisible) return;
+        var version = ++bridgeReadVersion;
+        var accounts = value.DiscoveredCodexAccounts;
+        var missingLabels = value.Settings.HiddenCodexAccounts
+            .Where(label => accounts.All(a => a.Label != label)).ToArray();
+        var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        IReadOnlyDictionary<string, string> supplements;
+        try { supplements = await Task.Run(() => BridgeAccountUsage.GetSupplements(accounts, missingLabels, userHome)); }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return;
+        }
+        // 待つあいだに次の読み取りが始まったか、設定パネルを閉じたときは、古い結果を当てない。
+        if (version != bridgeReadVersion || !model.SettingsOpen || snapshot is null) return;
+        bridgeSupplements = supplements;
+        updating = true;
+        try { UpdateAccountVisibility(snapshot); }
+        finally { updating = false; }
     }
 
     private void ApplyTheme(string theme)
@@ -96,12 +123,6 @@ public partial class PopoverWindow : Window
         var accounts = value.DiscoveredCodexAccounts;
         var labels = accounts.Select(a => a.Label).Concat(value.Settings.HiddenCodexAccounts
             .Where(label => accounts.All(a => a.Label != label))).ToArray();
-        var missingLabels = labels.Where(label => accounts.All(a => a.Label != label));
-        // 定義ファイルは、補足が見える設定パネルを開いているあいだだけ読む。
-        var bridgeSupplements = model.SettingsOpen
-            ? BridgeAccountUsage.GetSupplements(accounts, missingLabels,
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
-            : new Dictionary<string, string>();
         if (!labels.SequenceEqual(codexVisibilityFields.Select(field => field.Id)))
         {
             codexVisibilityFields.Clear();
@@ -137,12 +158,13 @@ public partial class PopoverWindow : Window
         }
         for (var i = 0; i < labels.Length; i++)
         {
-            var account = accounts.FirstOrDefault(a => a.Label == labels[i]);
+            // 行は検出したアカウントの順に並び、その後ろに見つからないラベルが続く。
+            var account = i < accounts.Count ? accounts[i] : null;
             var (_, label, supplement, check) = codexVisibilityFields[i];
             var name = account is null ? labels[i] + " (見つかりません)" :
                 value.Settings.CodexAccountNames.GetValueOrDefault(account.Label)
                 ?? CodexHomes.AccountDisplayName(account, accounts);
-            var supplementText = bridgeSupplements.GetValueOrDefault(labels[i]);
+            var supplementText = bridgeSupplements.GetValueOrDefault(account?.Id ?? labels[i]);
             label.Text = name;
             supplement.Text = supplementText ?? "";
             supplement.Visibility = string.IsNullOrEmpty(supplementText) ? Visibility.Collapsed : Visibility.Visible;

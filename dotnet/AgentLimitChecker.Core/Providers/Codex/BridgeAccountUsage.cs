@@ -43,6 +43,7 @@ public static class BridgeAccountUsage
         return new(BridgeDefinitionStatus.Ok, null, codexHome);
     }
 
+    /// <summary>設定パネルの行に添える補足を返す。キーは、検出済みのアカウントでは Id、見つからない行ではラベルである。</summary>
     public static IReadOnlyDictionary<string, string> GetSupplements(
         IReadOnlyList<CodexAccount> accounts, IEnumerable<string> missingAccountLabels, string userHome)
     {
@@ -63,17 +64,13 @@ public static class BridgeAccountUsage
         }
 
         var supplements = new Dictionary<string, string>();
-        // 設定パネルの行はラベルで決まり、同名のホームは先頭を指す。補足も同じアカウントのものにする。
-        var seenLabels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var account in accounts)
         {
-            if (!seenLabels.Add(account.Label)) continue;
             var supplement = SupplementForHome(definitions, account.Home, userHome);
-            if (supplement is not null) supplements[account.Label] = supplement;
+            if (supplement is not null) supplements[account.Id] = supplement;
         }
         foreach (var label in missingAccountLabels)
         {
-            if (!seenLabels.Add(label)) continue;
             var supplement = SupplementForHome(definitions, Path.Combine(userHome, label), userHome);
             if (supplement is not null) supplements[label] = supplement;
         }
