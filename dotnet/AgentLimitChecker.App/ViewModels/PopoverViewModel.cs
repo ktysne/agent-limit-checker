@@ -21,14 +21,17 @@ public sealed class PopoverViewModel : INotifyPropertyChanged
     public string Footer { get; private set; } = "";
     public string DefaultLoginLabel { get; private set; } = "";
     public bool ShowDefaultLogin => DefaultLoginLabel.Length > 0;
+    public bool ShowNoAccounts => Services.Count == 0;
     private bool settingsOpen;
     public bool SettingsOpen { get => settingsOpen; set { settingsOpen = value; Changed(); } }
 
     public void Update(ShellSnapshot snapshot, double now)
     {
-        var services = new List<ServiceViewModel> { Build("Claude Code", "", "#d97706", "claude", null,
-            snapshot.Claude, snapshot.LoginInProgress.Claude, now) };
-        if (snapshot.CodexAccounts.Count == 0)
+        var services = new List<ServiceViewModel>();
+        if (snapshot.ShowClaude)
+            services.Add(Build("Claude Code", "", "#d97706", "claude", null,
+                snapshot.Claude, snapshot.LoginInProgress.Claude, now));
+        if (snapshot.ShowCodexLoading)
             services.Add(Build("Codex", "", "#10a37f", "codex", null, null, false, now));
         foreach (var account in snapshot.CodexAccounts)
             services.Add(Build(account.DisplayName, string.IsNullOrEmpty(account.CustomName) ? "" : account.Account.Label,
@@ -36,9 +39,10 @@ public sealed class PopoverViewModel : INotifyPropertyChanged
                 snapshot.LoginInProgress.Codex.GetValueOrDefault(account.Account.Id), now));
         Services = services;
         Footer = PopoverPresentation.Footer(snapshot.FetchedAt, snapshot.AppVersion);
-        DefaultLoginLabel = snapshot.CodexAccounts.Count > 0 && !snapshot.CodexAccounts.Any(a => a.Account.IsDefault)
+        DefaultLoginLabel = snapshot.DiscoveredCodexAccounts.Count > 0 && snapshot.CanCreateDefaultCodexHome
             ? $"既定ホーム ({snapshot.CodexDefaultAccount.Label}) にログイン" : "";
         Changed(nameof(Services)); Changed(nameof(Footer)); Changed(nameof(DefaultLoginLabel)); Changed(nameof(ShowDefaultLogin));
+        Changed(nameof(ShowNoAccounts));
     }
 
     private static ServiceViewModel Build(string title, string subtitle, string brand, string target, string? id,

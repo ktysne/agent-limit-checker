@@ -20,6 +20,12 @@ public sealed class AppSettings
     [JsonPropertyName("codexAccountNames")]
     public Dictionary<string, string> CodexAccountNames { get; init; } = new(StringComparer.Ordinal);
 
+    [JsonPropertyName("showClaude")]
+    public bool ShowClaude { get; init; } = true;
+
+    [JsonPropertyName("hiddenCodexAccounts")]
+    public string[] HiddenCodexAccounts { get; init; } = [];
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement> AdditionalProperties { get; init; } = new(StringComparer.Ordinal);
 

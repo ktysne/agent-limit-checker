@@ -56,6 +56,247 @@ public sealed class ShellControllerTests
     }
 
     [Fact]
+    public async Task HiddenClaudeIsNotFetchedOrReauthenticatedAndCodexResultsAreApplied()
+    {
+        using var h = new Harness();
+        h.Settings.Save(new JsonObject { ["showClaude"] = false });
+        var claudeFetches = 0;
+        h.ClaudeFetch = () =>
+        {
+            Interlocked.Increment(ref claudeFetches);
+            throw new ProviderException("claude_unauthorized", "expired");
+        };
+
+        await h.Controller.RefreshNowAsync();
+        await h.Controller.OnDetailsOpenedAsync();
+
+        Assert.Equal(0, claudeFetches);
+        Assert.False(h.Controller.Snapshot.ShowClaude);
+        Assert.Null(h.Controller.Snapshot.Claude);
+        Assert.True(Assert.Single(h.Controller.Snapshot.CodexAccounts).Result.Ok);
+        Assert.Null(Assert.Single(h.Notifications).Claude);
+        Assert.Empty(h.Launcher.Starts);
+    }
+
+    [Fact]
+    public async Task HidingClaudeClearsPendingReauthenticationEvenIfAnInFlightFetchFails()
+    {
+        using var h = new Harness();
+        h.ClaudeFetch = () => throw new ProviderException("claude_unauthorized", "expired");
+        await h.Controller.RefreshNowAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.ClaudeFetch = () =>
+        {
+            started.SetResult();
+            return pending.Task;
+        };
+        var refresh = h.Controller.RefreshNowAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await h.Controller.SetClaudeVisible(false);
+        await h.Controller.OnDetailsOpenedAsync();
+        pending.SetException(new ProviderException("claude_unauthorized", "expired"));
+        await refresh;
+        await h.Controller.OnDetailsOpenedAsync();
+
+        Assert.Empty(h.Launcher.Starts);
+        Assert.Null(h.Controller.Snapshot.Claude);
+        Assert.Null(h.Notifications[^1].Claude);
+    }
+
+    [Fact]
+    public async Task HiddenCodexHomesAreNotFetchedAndStillCountAsDiscovered()
+    {
+        using var h = new Harness();
+        h.Homes = [h.Default, h.Other];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label, h.Other.Label) });
+        var codexFetches = 0;
+        h.CodexFetch = _ =>
+        {
+            Interlocked.Increment(ref codexFetches);
+            return Task.FromResult(Usage());
+        };
+
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Equal(0, codexFetches);
+        Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+        Assert.Equal(h.Homes, h.Controller.Snapshot.DiscoveredCodexAccounts);
+
+        await h.Controller.SetCodexAccountVisible(h.Other.Label, true);
+
+        Assert.Equal(1, codexFetches);
+        Assert.Equal("Codex (.codex-review)", Assert.Single(h.Controller.Snapshot.CodexAccounts).DisplayName);
+    }
+
+    [Fact]
+    public async Task UndiscoveredHiddenHomeCanBeMadeVisible()
+    {
+        using var h = new Harness();
+        h.Homes = [];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label) });
+        await h.Controller.RefreshNowAsync();
+
+        await h.Controller.SetCodexAccountVisible(h.Default.Label, true);
+
+        Assert.Empty(h.Settings.Load().HiddenCodexAccounts);
+    }
+
+    [Fact]
+    public async Task UndiscoveredHiddenDefaultHomeCanBeLoggedInWhenAnotherHomeSharesItsName()
+    {
+        using var h = new Harness();
+        var sameName = h.Default with { Id = h.Default.Id + "-elsewhere", Home = h.Default.Home + "-elsewhere", IsDefault = false };
+        h.Homes = [sameName];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label) });
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Equal(h.Default.Id, h.Controller.ResolveCodexLoginAccount(h.Default.Id)?.Id);
+        Assert.True(await h.Controller.OpenLoginAsync("codex", h.Default.Id));
+    }
+
+    [Fact]
+    public async Task VanishedHomeLoginDoesNotFallBackToHiddenUndiscoveredDefaultHome()
+    {
+        using var h = new Harness();
+        var sameName = h.Default with { Id = h.Default.Id + "-elsewhere", Home = h.Default.Home + "-elsewhere", IsDefault = false };
+        h.Homes = [sameName];
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Default.Label) });
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Null(h.Controller.ResolveCodexLoginAccount(h.Other.Id));
+        Assert.False(await h.Controller.OpenLoginAsync("codex", h.Other.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VisibilitySwitchDuringFetchDiscardsOldResultAndAppliesFollowUp(bool isClaude)
+    {
+        using var h = new Harness();
+        await h.Controller.RefreshNowAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var followUpStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var followUp = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        Task<UsageSnapshot> Fetch()
+        {
+            if (Interlocked.Increment(ref calls) == 1) { started.SetResult(); return pending.Task; }
+            followUpStarted.TrySetResult();
+            return followUp.Task;
+        }
+        if (isClaude) h.ClaudeFetch = Fetch;
+        else h.CodexFetch = _ => Fetch();
+        var refresh = h.Controller.RefreshNowAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (isClaude) await h.Controller.SetClaudeVisible(false);
+        else await h.Controller.SetCodexAccountVisible(h.Default.Label, false);
+        var show = isClaude ? h.Controller.SetClaudeVisible(true) : h.Controller.SetCodexAccountVisible(h.Default.Label, true);
+        pending.SetResult(Usage(.2));
+        await refresh;
+        await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (isClaude) Assert.Null(h.Controller.Snapshot.Claude);
+        else
+        {
+            Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+            Assert.Equal(2, h.StoppedHomes.Count(home => home == h.Default.Home));
+        }
+        followUp.SetResult(Usage(.8));
+        await show.WaitAsync(TimeSpan.FromSeconds(5));
+        var result = isClaude ? h.Controller.Snapshot.Claude : Assert.Single(h.Controller.Snapshot.CodexAccounts).Result;
+        Assert.Equal(.8, result?.Data?.FiveHour?.Utilization);
+    }
+
+    [Fact]
+    public async Task HidingCodexDuringFetchDiscardsTheResultAndStopsTheServerAfterFetch()
+    {
+        using var h = new Harness();
+        await h.Controller.RefreshNowAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.CodexFetch = _ =>
+        {
+            started.SetResult();
+            return pending.Task;
+        };
+        var refresh = h.Controller.RefreshNowAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await h.Controller.SetCodexAccountVisible(h.Default.Label, false);
+        Assert.Equal(h.Default.Home, Assert.Single(h.StoppedHomes));
+        h.StoppedHomes.Clear();
+        pending.SetResult(Usage());
+        await refresh;
+
+        Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+        Assert.Empty(h.Notifications[^1].CodexAccounts);
+        Assert.Equal(h.Default.Home, Assert.Single(h.StoppedHomes));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ShowingAnAccountDuringFetchFetchesItsUsageAfterwards(bool showClaude)
+    {
+        using var h = new Harness();
+        h.Homes = [h.Default, h.Other];
+        if (showClaude) await h.Controller.SetClaudeVisible(false);
+        else h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Other.Label) });
+        await h.Controller.RefreshNowAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.CodexFetch = home =>
+        {
+            if (home == h.Other.Home) return Task.FromResult(Usage(.8));
+            started.TrySetResult();
+            return pending.Task;
+        };
+        h.ClaudeFetch = () => Task.FromResult(Usage(.7));
+        var refresh = h.Controller.RefreshNowAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var show = showClaude
+            ? h.Controller.SetClaudeVisible(true)
+            : h.Controller.SetCodexAccountVisible(h.Other.Label, true);
+        Assert.False(show.IsCompleted);
+        pending.SetResult(Usage());
+        await refresh;
+        await show.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var snapshot = h.Controller.Snapshot;
+        var result = showClaude ? snapshot.Claude : snapshot.CodexAccounts.Single(a => a.Account == h.Other).Result;
+        Assert.Equal(showClaude ? .7 : .8, result?.Data?.FiveHour?.Utilization);
+    }
+
+    [Fact]
+    public async Task HidingAccountsImmediatelyRemovesUsageAndNotificationsAndStopsLoginWatchers()
+    {
+        using var h = new Harness();
+        await h.Controller.RefreshNowAsync();
+        Assert.True(await h.Controller.OpenLoginAsync("codex", h.Default.Id));
+        Assert.True(await h.Controller.OpenLoginAsync("claude"));
+
+        await h.Controller.SetCodexAccountVisible(h.Default.Label, false);
+
+        Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+        Assert.Empty(h.Notifications[^1].CodexAccounts);
+        Assert.Equal(h.Default.Home, Assert.Single(h.StoppedHomes));
+        Assert.True(h.Runtime.Timers[0].Disposed);
+        Assert.False(await h.Controller.OpenLoginAsync("codex", h.Default.Id));
+
+        await h.Controller.SetClaudeVisible(false);
+
+        Assert.Null(h.Controller.Snapshot.Claude);
+        Assert.Null(h.Notifications[^1].Claude);
+        Assert.True(h.Runtime.Timers[1].Disposed);
+        Assert.Equal(0, h.ClaudeShutdowns);
+        Assert.False(await h.Controller.OpenLoginAsync("claude"));
+    }
+
+    [Fact]
     public async Task FetchesRunInParallelAndOneFailureDoesNotStopOtherAccounts()
     {
         using var h = new Harness();
