@@ -78,10 +78,15 @@ public partial class PopoverWindow : Window
     }
 
     // 定義ファイルは UI スレッドの外で読む。読み始めるのは、補足が見える設定パネルを表示しているあいだだけである。
+    // 設定パネルを閉じるかポップオーバーを隠したら補足を消し、開き直したときに変更前の内容を出さない。
     private async void RefreshBridgeSupplements(ShellSnapshot value)
     {
-        if (!model.SettingsOpen || !IsVisible) return;
         var version = ++bridgeReadVersion;
+        if (!model.SettingsOpen || !IsVisible)
+        {
+            if (bridgeSupplements.Count > 0) ApplyBridgeSupplements(new Dictionary<string, string>());
+            return;
+        }
         var accounts = value.DiscoveredCodexAccounts;
         var missingLabels = value.Settings.HiddenCodexAccounts
             .Where(label => accounts.All(a => a.Label != label)).ToArray();
@@ -92,12 +97,18 @@ public partial class PopoverWindow : Window
         {
             return;
         }
-        // 待つあいだに次の読み取りが始まったか、設定パネルを閉じたときは、古い結果を当てない。
-        if (version != bridgeReadVersion || !model.SettingsOpen || snapshot is null) return;
+        // 待つあいだに次の読み取りが始まったか、設定パネルを閉じたか隠したときは、古い結果を当てない。
+        if (version == bridgeReadVersion) ApplyBridgeSupplements(supplements);
+    }
+
+    private void ApplyBridgeSupplements(IReadOnlyDictionary<string, string> supplements)
+    {
         bridgeSupplements = supplements;
+        if (snapshot is null) return;
+        var wasUpdating = updating;
         updating = true;
         try { UpdateAccountVisibility(snapshot); }
-        finally { updating = false; }
+        finally { updating = wasUpdating; }
     }
 
     private void ApplyTheme(string theme)
