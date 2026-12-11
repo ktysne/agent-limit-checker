@@ -414,7 +414,9 @@ async function uploadRemoteItem(client, item) {
 }
 
 async function uploadSite(items, config, dependencies = {}) {
-  const client = dependencies.client ?? new (dependencies.Client ?? require('basic-ftp').Client)(30_000);
+  // 配布サーバーが PASV で制御接続と別のホストを返しても送れるよう、別ホストへのデータ接続を許す。
+  const client = dependencies.client
+    ?? new (dependencies.Client ?? require('basic-ftp').Client)(30_000, { allowSeparateTransferHost: true });
   const remoteRoot = remoteRootOf(config);
   const accessOptions = {
     host: config.host,
