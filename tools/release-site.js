@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const tls = require('node:tls');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 
@@ -18,6 +19,9 @@ const MANIFEST_SCHEMA = 2;
 const PAGE_NAMES = ['index.html', 'manual.html', 'license.html'];
 const ASSET_NAMES = ['app-icon-256.png'];
 const FTP_PREFIX = 'AGENT_LIMIT_CHECKER_FTP_';
+// 配布先の FTPS サーバーは中間 CA を送らず、Node は AIA から取りに行かないため、検証用に同梱する。
+// サーバーの証明書の発行元が変わるか、サーバーが中間 CA を送るようになれば不要になる。
+const FTPS_INTERMEDIATE_CA_PATH = path.join(ROOT, 'tools', 'certs', 'globalsign-gcc-r46-dv-tls-ca-2025.pem');
 
 function isValidVersion(value) {
   return /^\d+\.\d+\.\d+$/.test(String(value ?? ''));
@@ -413,6 +417,15 @@ async function uploadRemoteItem(client, item) {
   await replaceRemoteFile(client, temporaryName, item.remoteName, entries.has(item.remoteName));
 }
 
+// ca を指定すると Node の既定の CA が置き換わるので、既定の CA に同梱の中間 CA を足して渡す。
+// 設定が ca を指定していれば、その指定をそのまま使う。
+function ftpsSecureOptions(config, intermediateCaPath = FTPS_INTERMEDIATE_CA_PATH) {
+  if (!config.secure) return config.secureOptions;
+  if (config.secureOptions?.ca) return config.secureOptions;
+  const ca = [...tls.getCACertificates('default'), fs.readFileSync(intermediateCaPath, 'utf8')];
+  return { ...config.secureOptions, ca };
+}
+
 async function uploadSite(items, config, dependencies = {}) {
   const client = dependencies.client ?? new (dependencies.Client ?? require('basic-ftp').Client)(30_000);
   const remoteRoot = remoteRootOf(config);
@@ -423,7 +436,8 @@ async function uploadSite(items, config, dependencies = {}) {
     password: config.password,
     secure: config.secure,
   };
-  if (config.secureOptions) accessOptions.secureOptions = config.secureOptions;
+  const secureOptions = ftpsSecureOptions(config);
+  if (secureOptions) accessOptions.secureOptions = secureOptions;
 
   try {
     await client.access(accessOptions);
