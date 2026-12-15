@@ -91,8 +91,9 @@ public static class TrayPresentation
 
     public static TrayMenuItem GrokMenuItem(GrokAccountResult account)
     {
+        var failed = !account.Result.Ok || account.Result.Data == null;
         var monthly = account.Result.Data is { Weekly: null, Monthly: not null };
-        var heading = $"{account.DisplayName} {(monthly ? "月" : "週")}:";
+        var heading = failed ? $"{account.DisplayName}:" : $"{account.DisplayName} {(monthly ? "月" : "週")}:";
         // 表示名が長くて桁合わせの幅を超えても、値との間に空白を 1 つ残す。
         return new(heading.PadRight(Math.Max(11, heading.Length + 1)) +
             (account.Result.Ok ? PercentLabel(GrokLimit(account.Result)?.Utilization) : ErrorSummary(account.Result.Error)), Enabled: false);

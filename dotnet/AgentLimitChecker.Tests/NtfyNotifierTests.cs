@@ -52,8 +52,8 @@ public sealed class NtfyNotifierTests
         {
             GrokAccounts =
             [
-                new("grok:.grok", "Grok Build", true, Usage(weekly: Limit(SampleNow + 3 * 86_400_000))),
-                new("grok:.grok-work", "Grok Build (grok-work)", true,
+                new("grok:c:/test/.grok", "Grok Build", true, Usage(weekly: Limit(SampleNow + 3 * 86_400_000))),
+                new("grok:c:/test/.grok-work", "Grok Build (grok-work)", true,
                     new UsageSnapshot(null, null, [], null, null, null, Monthly: Limit(SampleNow + 20 * 86_400_000))),
             ],
         };
@@ -61,8 +61,8 @@ public sealed class NtfyNotifierTests
         var events = NtfyResetNotifier.CollectResetEvents(snapshot, new NtfySettings { NotifyFiveHour = true, NotifyWeekly = true });
 
         var grok = Assert.Single(events);
-        Assert.Equal("grok:.grok:weekly", grok.Key);
-        Assert.Equal("grok:.grok", grok.ServiceId);
+        Assert.Equal("grok:c:/test/.grok:weekly", grok.Key);
+        Assert.Equal("grok:c:/test/.grok", grok.ServiceId);
         Assert.StartsWith("Grok Build の週次リセット時刻です。", NtfyResetNotifier.BuildResetMessage(grok).Message);
     }
 

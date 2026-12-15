@@ -25,7 +25,12 @@ internal sealed class GrokFakeAuth(GrokVirtualClock clock)
 {
     internal TimeSpan? RewriteAfter { get; set; }
     internal List<DateTimeOffset> ExpiresAt { get; } = [];
-    internal GrokAuthState Read(string home) => new(RewriteAfter is { } at && clock.Elapsed >= at ? 2 : 1, ExpiresAt.ToArray());
+    internal TimeSpan UnreadableFrom { get; set; }
+    internal TimeSpan? UnreadableUntil { get; set; }
+    internal int ContentReads { get; private set; }
+    private long Stamp => RewriteAfter is { } at && clock.Elapsed >= at ? 2 : 1;
+    internal GrokAuthState Read(string home) { ContentReads++; return new(Stamp, ExpiresAt.ToArray()); }
+    internal long? ReadStamp(string home) => UnreadableUntil is { } until && clock.Elapsed >= UnreadableFrom && clock.Elapsed < until ? null : Stamp;
 }
 
 internal sealed class GrokFakeAgent(GrokVirtualClock clock) : ICodexProcess
@@ -82,6 +87,6 @@ internal static class GrokTestData
     {
         auth ??= new GrokFakeAuth(clock);
         return new GrokClient(home, executable ?? (() => "C:\\tools\\grok.exe"), info => { capture?.Invoke(info); return agent; },
-            new Dictionary<string, string> { ["PATH"] = "C:\\Windows", ["SECRET_VAR"] = "x" }, () => clock.Now, clock.Delay, auth.Read);
+            new Dictionary<string, string> { ["PATH"] = "C:\\Windows", ["SECRET_VAR"] = "x" }, () => clock.Now, clock.Delay, auth.Read, auth.ReadStamp);
     }
 }

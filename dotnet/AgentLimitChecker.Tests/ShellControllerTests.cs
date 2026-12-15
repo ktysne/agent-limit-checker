@@ -14,7 +14,7 @@ public sealed class ShellControllerTests
     private static UsageSnapshot Usage(double utilization = .5) => new(new(utilization, 2000000), null, [], null, null, "Pro");
     private static UsageSnapshot GrokUsage(double utilization) => new(null, new(utilization, 2000000), [], null, null, "SuperGrok");
     private static GrokAccount GrokHome(string label) =>
-        new("grok:" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok");
+        new("grok:c:/test/" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok");
 
     internal sealed class FakeAutoLaunchService : IAutoLaunchService
     {
@@ -705,7 +705,7 @@ public sealed class ShellControllerTests
         Assert.Equal("Grok Build", grok.DisplayName);
         Assert.Equal(.3, grok.Result.Data!.Weekly!.Utilization);
         Assert.Equal(1, grokFetches);
-        Assert.Equal("grok:.grok", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
+        Assert.Equal("grok:c:/test/.grok", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
     }
 
     [Fact]
@@ -736,7 +736,7 @@ public sealed class ShellControllerTests
 
         Assert.Equal([".grok"], h.Settings.Load().HiddenGrokAccounts);
         Assert.Equal("Grok Build (grok-work)", Assert.Single(h.Controller.Snapshot.GrokAccounts).DisplayName);
-        Assert.Equal("grok:.grok-work", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
+        Assert.Equal("grok:c:/test/.grok-work", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
     }
 
     [Fact]

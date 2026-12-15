@@ -95,6 +95,26 @@ public sealed class GrokUsageParserTests
         Assert.Equal(0.1, snapshot.Weekly!.Utilization);
     }
 
+    // 必須でない項目は、型が違えば項目なしとして扱い、必須の 2 項目の値は残す。
+    [Theory]
+    [InlineData("{\"creditUsagePercent\":20,\"currentPeriod\":\"x\"}")]
+    [InlineData("{\"creditUsagePercent\":20,\"currentPeriod\":[]}")]
+    [InlineData("{\"creditUsagePercent\":20,\"currentPeriod\":{\"type\":1,\"end\":5}}")]
+    [InlineData("{\"creditUsagePercent\":20,\"currentPeriod\":{\"end\":\"not a date\"}}")]
+    [InlineData("{\"creditUsagePercent\":20,\"prepaidBalance\":\"x\"}")]
+    [InlineData("{\"creditUsagePercent\":20,\"prepaidBalance\":{\"val\":\"100\"}}")]
+    public void WronglyTypedOptionalFieldsAreIgnoredWithoutError(string config)
+    {
+        var snapshot = Parse(Billing(config));
+        Assert.Equal(0.2, snapshot.Weekly!.Utilization);
+        Assert.Null(snapshot.Weekly.ResetsAt);
+        Assert.Null(snapshot.Monthly);
+        Assert.Null(snapshot.Credits);
+    }
+
+    [Fact]
+    public void WronglyTypedSubscriptionTierIsNoPlan() => Assert.Null(Parse(Billing("{\"creditUsagePercent\":1}", ",\"subscription_tier\":3")).Plan);
+
     [Theory]
     [InlineData("[]")]
     [InlineData("null")]

@@ -11,8 +11,8 @@ internal static class GrokUsageParser
     internal static UsageSnapshot Parse(JsonElement result)
     {
         if (result.ValueKind != JsonValueKind.Object) throw Fail("応答がオブジェクトではありません");
-        var config = Child(result, "config", JsonValueKind.Object) ?? throw Fail("config がありません");
-        var percent = Child(config, "creditUsagePercent", JsonValueKind.Number) ?? throw Fail("creditUsagePercent がありません");
+        var config = Required(result, "config", JsonValueKind.Object);
+        var percent = Required(config, "creditUsagePercent", JsonValueKind.Number);
         var period = Child(config, "currentPeriod", JsonValueKind.Object);
         double? resetsAt = period is { } p ? ParseEnd(p) : null;
         var limit = new RateLimit(percent.GetDouble() / 100, resetsAt);
@@ -25,9 +25,9 @@ internal static class GrokUsageParser
     {
         var end = Child(period, "end", JsonValueKind.String);
         if (end == null) return null;
-        if (!DateTimeOffset.TryParse(end.Value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
-            throw Fail("currentPeriod.end を日時として解釈できません");
-        return time.ToUnixTimeMilliseconds();
+        return DateTimeOffset.TryParse(end.Value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time)
+            ? time.ToUnixTimeMilliseconds()
+            : null;
     }
 
     private static CreditBalance? ParseCredits(JsonElement config)
@@ -40,12 +40,13 @@ internal static class GrokUsageParser
         return amount > 0 ? new CreditBalance(amount, "USD", false) : null;
     }
 
-    // 項目が無いか null なら null。あっても型が違えば解釈できない応答として扱う。
-    private static JsonElement? Child(JsonElement parent, string name, JsonValueKind kind)
-    {
-        if (!parent.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
-        return value.ValueKind == kind ? value : throw Fail($"{name} の型が想定と違います");
-    }
+    // 任意の項目。無いか、null か、型が違えば null(項目なし)として扱う。
+    private static JsonElement? Child(JsonElement parent, string name, JsonValueKind kind) =>
+        parent.TryGetProperty(name, out var value) && value.ValueKind == kind ? value : null;
+
+    // 必須の項目。無いか型が違えば解釈できない応答として扱う。
+    private static JsonElement Required(JsonElement parent, string name, JsonValueKind kind) =>
+        Child(parent, name, kind) ?? throw Fail($"{name} がないか型が想定と違います");
 
     private static ProviderException Fail(string reason) => new("grok_parse_error", "Grok Build の応答を解釈できません: " + reason);
 }

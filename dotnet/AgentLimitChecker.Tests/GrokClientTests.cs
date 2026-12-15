@@ -254,12 +254,17 @@ public sealed class GrokClientTests
         var clock = new GrokVirtualClock();
         var auth = new GrokFakeAuth(clock);
         var expired = rng.Next(2) == 0;
-        for (var i = rng.Next(1, 4); i > 0; i--) auth.ExpiresAt.Add(clock.Now + TimeSpan.FromMinutes(rng.Next(1, 360)));
         if (expired)
         {
+            // 最も新しい expires_at が現在時刻以前のときだけ期限切れで、それより古いエントリがあっても結果は変わらない。
             var kind = rng.Next(3);
-            auth.ExpiresAt.Insert(rng.Next(auth.ExpiresAt.Count + 1), kind == 0 ? clock.Now : clock.Now - TimeSpan.FromSeconds(rng.Next(1, 20000)));
+            auth.ExpiresAt.Add(kind == 0 ? clock.Now : clock.Now - TimeSpan.FromSeconds(rng.Next(1, 20000)));
+            for (var i = rng.Next(0, 3); i > 0; i--) auth.ExpiresAt.Insert(rng.Next(auth.ExpiresAt.Count + 1), clock.Now - TimeSpan.FromSeconds(rng.Next(20001, 40000)));
             if (kind == 0) seen.Add("equalToNow");
+        }
+        else
+        {
+            for (var i = rng.Next(0, 4); i > 0; i--) auth.ExpiresAt.Add(clock.Now + TimeSpan.FromMinutes(rng.Next(1, 360)));
         }
         double? rewrite = rng.Next(3) == 0 ? null : rng.Next(1, 41) * 0.5;
         auth.RewriteAfter = rewrite == null ? null : TimeSpan.FromSeconds(rewrite.Value);
@@ -271,6 +276,80 @@ public sealed class GrokClientTests
         var billing = agent.BillingTimes.ToArray();
         Assert.Single(billing);
         Assert.InRange(billing[0], expected, expected + (expired ? Tolerance : TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task BillingDoesNotWaitWhenOnlySomeEntriesAreExpiredBecauseTheNewestExpiryIsInTheFuture()
+    {
+        var clock = new GrokVirtualClock();
+        var auth = new GrokFakeAuth(clock);
+        auth.ExpiresAt.AddRange([clock.Now - TimeSpan.FromHours(1), clock.Now + TimeSpan.FromHours(1)]);
+        var agent = new GrokFakeAgent(clock) { OnRequest = GrokTestData.Succeed };
+        await GrokTestData.Client(agent, clock, auth).FetchBillingAsync();
+        Assert.Equal(TimeSpan.Zero, Assert.Single(agent.BillingTimes));
+    }
+
+    [Fact]
+    public async Task BillingDoesNotWaitWhenNoEntryHasAnExpiry()
+    {
+        var clock = new GrokVirtualClock();
+        var agent = new GrokFakeAgent(clock) { OnRequest = GrokTestData.Succeed };
+        await GrokTestData.Client(agent, clock, new GrokFakeAuth(clock)).FetchBillingAsync();
+        Assert.Equal(TimeSpan.Zero, Assert.Single(agent.BillingTimes));
+    }
+
+    private static GrokFakeAgent InternalErrorOnFirstBilling(GrokVirtualClock clock) => new(clock)
+    {
+        OnRequest = (a, request) =>
+        {
+            if (request.GetProperty("method").GetString() == "initialize") GrokTestData.Succeed(a, request);
+            else if (a.Billing.Count() == 1) a.ReplyError(request, -32603, "Internal error", "\"upstream failure\"");
+            else GrokTestData.Succeed(a, request);
+        }
+    };
+
+    [Fact]
+    public async Task UnreadableStampDuringTheRetryWaitIsNotTreatedAsAChange()
+    {
+        var clock = new GrokVirtualClock();
+        var auth = new GrokFakeAuth(clock) { RewriteAfter = TimeSpan.FromSeconds(5), UnreadableFrom = TimeSpan.FromSeconds(1), UnreadableUntil = TimeSpan.FromSeconds(7) };
+        var agent = InternalErrorOnFirstBilling(clock);
+        await GrokTestData.Client(agent, clock, auth).FetchBillingAsync();
+        var second = agent.BillingTimes.ToArray()[1];
+        Assert.InRange(second, TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(7) + Tolerance);
+    }
+
+    [Fact]
+    public async Task UnreadableStampForTheWholeRetryWaitEndsTheWaitAtTenSeconds()
+    {
+        var clock = new GrokVirtualClock();
+        var auth = new GrokFakeAuth(clock) { UnreadableUntil = TimeSpan.FromMinutes(1) };
+        var agent = InternalErrorOnFirstBilling(clock);
+        await GrokTestData.Client(agent, clock, auth).FetchBillingAsync();
+        var second = agent.BillingTimes.ToArray()[1];
+        Assert.InRange(second, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10) + Tolerance);
+    }
+
+    [Fact]
+    public async Task StampBecomingReadableAfterAnUnreadableBaselineCountsAsAChange()
+    {
+        var clock = new GrokVirtualClock();
+        var auth = new GrokFakeAuth(clock) { UnreadableUntil = TimeSpan.FromSeconds(4) };
+        var agent = InternalErrorOnFirstBilling(clock);
+        await GrokTestData.Client(agent, clock, auth).FetchBillingAsync();
+        var second = agent.BillingTimes.ToArray()[1];
+        Assert.InRange(second, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(4) + Tolerance);
+    }
+
+    [Fact]
+    public async Task WaitsPollOnlyTheStampAndReadTheAuthContentOnceBeforeStart()
+    {
+        var clock = new GrokVirtualClock();
+        var auth = new GrokFakeAuth(clock) { RewriteAfter = TimeSpan.FromSeconds(5) };
+        auth.ExpiresAt.Add(clock.Now - TimeSpan.FromHours(1));
+        var agent = InternalErrorOnFirstBilling(clock);
+        await GrokTestData.Client(agent, clock, auth).FetchBillingAsync();
+        Assert.Equal(1, auth.ContentReads);
     }
 
     [Fact]

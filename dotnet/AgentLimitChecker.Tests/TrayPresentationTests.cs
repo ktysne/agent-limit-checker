@@ -16,7 +16,7 @@ public sealed class TrayPresentationTests
         new(new(id, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", isDefault), result, name, null, name);
 
     private static GrokAccountResult GrokAccount(string label, string name, ServiceResult result) =>
-        new(new("grok:" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok"), result, name);
+        new(new("grok:c:/test/" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok"), result, name);
     private static ServiceResult GrokWeekly(double utilization) => new(true, new(null, new RateLimit(utilization, null), [], null, null, null));
     private static ServiceResult GrokMonthly(double utilization) =>
         new(true, new(null, null, [], null, null, null, Monthly: new RateLimit(utilization, null)));
@@ -75,9 +75,21 @@ public sealed class TrayPresentationTests
             TrayPresentation.Tooltip(snapshot));
         var menu = TrayPresentation.Menu(snapshot);
         Assert.Equal(new[] { "Claude 5h: 50%", "Codex 5h:  90%", "Grok Build 週: 25%",
-            "Grok Build (grok-work) 月: 60%", "Grok Build (grok-old) 週: login required" }, menu.Take(5).Select(m => m.Label));
+            "Grok Build (grok-work) 月: 60%", "Grok Build (grok-old): login required" }, menu.Take(5).Select(m => m.Label));
         Assert.All(menu.Take(5), m => Assert.False(m.Enabled));
         Assert.DoesNotContain(menu, item => item.Command is not null && item.Command.Contains("grok", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GrokMenuHeadingHasNoPeriodWhenFetchFailedOrHasNoData(bool okWithoutData)
+    {
+        var result = okWithoutData ? new ServiceResult(true, null) : new ServiceResult(false, Error: new("grok_rpc_error", "failed"));
+        var item = TrayPresentation.GrokMenuItem(GrokAccount(".grok", "Grok Build", result));
+        Assert.StartsWith("Grok Build: ", item.Label);
+        Assert.DoesNotContain("週", item.Label);
+        Assert.DoesNotContain("月", item.Label);
     }
 
     [Fact]

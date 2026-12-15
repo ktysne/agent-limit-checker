@@ -26,10 +26,11 @@ internal sealed class GrokClient
     private readonly Func<DateTimeOffset> now;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly Func<string, GrokAuthState> readAuth;
+    private readonly Func<string, long?> readStamp;
 
     internal GrokClient(string home, Func<string?>? executable = null, Func<CodexStartInfo, ICodexProcess>? start = null,
         IReadOnlyDictionary<string, string>? environment = null, Func<DateTimeOffset>? now = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<string, GrokAuthState>? readAuth = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<string, GrokAuthState>? readAuth = null, Func<string, long?>? readStamp = null)
     {
         this.home = home;
         this.start = start ?? CodexProcess.Start;
@@ -38,6 +39,7 @@ internal sealed class GrokClient
         this.now = now ?? (() => DateTimeOffset.UtcNow);
         this.delay = delay ?? Task.Delay;
         this.readAuth = readAuth ?? GrokAuthState.Read;
+        this.readStamp = readStamp ?? GrokAuthState.ReadStamp;
     }
 
     internal static IReadOnlyDictionary<string, string> BuildChildEnv(IReadOnlyDictionary<string, string> env, string home)
@@ -57,7 +59,7 @@ internal sealed class GrokClient
     {
         var exe = executable() ?? throw new ProviderException("grok_cli_missing", "Grok Build CLI (grok) が見つかりません。");
         var initial = readAuth(home);
-        var expired = initial.ExpiresAt.Any(t => t <= now());
+        var expired = initial.ExpiresAt.Count > 0 && initial.ExpiresAt.Max() <= now();
         ICodexProcess child;
         try { child = start(BuildStartInfo(exe, environment, home)); }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
@@ -70,7 +72,7 @@ internal sealed class GrokClient
             child.StartReading();
             await session.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { fs = new { readTextFile = false, writeTextFile = false }, terminal = false } }, InitializeTimeout).ConfigureAwait(false);
             if (expired) await WaitForAuthChangeAsync(child, initial.WriteStamp, ExpiredTokenWait).ConfigureAwait(false);
-            var baseline = readAuth(home).WriteStamp;
+            var baseline = readStamp(home);
             try { return await BillingAsync(session).ConfigureAwait(false); }
             catch (RpcErrorException error) when (error.Code == InternalError)
             {
@@ -94,7 +96,7 @@ internal sealed class GrokClient
         var deadline = now() + limit;
         while (!child.HasExited)
         {
-            if (readAuth(home).WriteStamp != baseline) return;
+            if (readStamp(home) is { } stamp && stamp != baseline) return;
             var remaining = deadline - now();
             if (remaining <= TimeSpan.Zero) return;
             await delay(remaining < AuthPollInterval ? remaining : AuthPollInterval, CancellationToken.None).ConfigureAwait(false);

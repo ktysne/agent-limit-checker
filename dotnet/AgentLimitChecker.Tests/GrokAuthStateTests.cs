@@ -26,6 +26,17 @@ public sealed class GrokAuthStateTests
     public void EntryWithoutExpiresAtContributesNothing() => Assert.Empty(Parse("{\"a\":{\"key\":\"k\"}}"));
 
     [Fact]
+    public void ReadStampReturnsTheWriteTimeWithoutOpeningTheFileAndNullWhenMissing()
+    {
+        using var dir = new ProviderTestDirectory();
+        Assert.Null(GrokAuthState.ReadStamp(dir.Root));
+        var file = dir.FileAt("auth.json");
+        File.SetLastWriteTimeUtc(file, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc));
+        using var exclusive = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.Equal(new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc).Ticks, GrokAuthState.ReadStamp(dir.Root));
+    }
+
+    [Fact]
     public void WriteStampChangesWhenTheFileIsRewrittenAndMissingFileHasNoStamp()
     {
         using var dir = new ProviderTestDirectory();

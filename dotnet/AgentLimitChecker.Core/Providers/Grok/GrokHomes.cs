@@ -41,7 +41,7 @@ public static class GrokHomes
                 var authFile = Path.Combine(resolved, "auth.json");
                 if (!File.Exists(authFile)) continue;
                 var label = Path.GetFileName(resolved);
-                accounts[key] = new("grok:" + label, label, resolved, authFile, key == defaultKey);
+                accounts[key] = new("grok:" + key, label, resolved, authFile, key == defaultKey);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

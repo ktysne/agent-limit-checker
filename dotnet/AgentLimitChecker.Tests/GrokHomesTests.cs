@@ -29,10 +29,23 @@ public sealed class GrokHomesTests
     }
 
     [Fact]
-    public void AccountIdIsGrokColonDirectoryName()
+    public void AccountIdIsGrokColonLowercasedAbsoluteHomePath()
     {
         using var dir = MakeHomeDir();
-        Assert.Equal(new[] { "grok:.grok", "grok:.grok-work" }, GrokHomes.DiscoverGrokHomes(dir.Root, Empty).Select(a => a.Id).Order());
+        var expected = new[] { "grok:" + Path.Combine(dir.Root, ".grok").ToLowerInvariant(), "grok:" + Path.Combine(dir.Root, ".grok-work").ToLowerInvariant() };
+        Assert.Equal(expected.Order(), GrokHomes.DiscoverGrokHomes(dir.Root, Empty).Select(a => a.Id).Order());
+    }
+
+    [Fact]
+    public void SameDirectoryNameInDifferentLocationsGivesDifferentIds()
+    {
+        using var dir = MakeHomeDir();
+        using var elsewhere = new ProviderTestDirectory();
+        elsewhere.FileAt(".grok", "auth.json");
+        var env = new Dictionary<string, string> { ["GROK_HOME"] = Path.Combine(elsewhere.Root, ".grok") };
+        var accounts = GrokHomes.DiscoverGrokHomes(dir.Root, env).Where(a => a.Label == ".grok").ToArray();
+        Assert.Equal(2, accounts.Length);
+        Assert.NotEqual(accounts[0].Id, accounts[1].Id);
     }
 
     [Fact]
@@ -63,7 +76,7 @@ public sealed class GrokHomesTests
         var accounts = GrokHomes.DiscoverGrokHomes(dir.Root, env);
         Assert.Equal(new[] { ".grok", ".grok-work", "custom-grok" }, accounts.Select(a => a.Label).Order());
         var custom = accounts.Single(a => a.Label == "custom-grok");
-        Assert.Equal("grok:custom-grok", custom.Id);
+        Assert.Equal("grok:" + Path.Combine(elsewhere.Root, "custom-grok").ToLowerInvariant(), custom.Id);
         Assert.True(custom.IsDefault);
     }
 
