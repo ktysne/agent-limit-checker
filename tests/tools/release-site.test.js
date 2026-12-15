@@ -301,3 +301,55 @@ test('build-package.bat は検査後に発行し、タグを push してから R
   assert.doesNotMatch(batch, /X\.Y\.0/);
   assert.match(batch, /Add-Type -AssemblyName System\.IO\.Compression\.FileSystem -ErrorAction Stop; \$archive=/);
 });
+
+const FTPS_INTERMEDIATE_CA = path.join(ROOT, 'tools', 'certs', 'globalsign-gcc-r46-dv-tls-ca-2025.pem');
+
+async function accessOptionsOfUpload(config) {
+  let accessOptions;
+  const client = {
+    async access(options) { accessOptions = options; },
+    async cd() {},
+    async ensureDir() {},
+    close() {},
+  };
+  await releaseSite.uploadSite([], {
+    host: 'ftp.example.test',
+    port: 21,
+    user: 'user',
+    password: 'secret',
+    remoteRoot: '/site',
+    ...config,
+  }, { client });
+  return accessOptions;
+}
+
+test('FTPS は Node の既定の CA をすべて残したうえで、同梱の中間 CA を信頼する', async () => {
+  const options = await accessOptionsOfUpload({ secure: true });
+  const ca = options.secureOptions.ca;
+  for (const certificate of require('node:tls').getCACertificates('default')) {
+    assert.ok(ca.includes(certificate));
+  }
+  assert.ok(ca.includes(fs.readFileSync(FTPS_INTERMEDIATE_CA, 'utf8')));
+});
+
+test('FTPS を使わない接続には CA を渡さない', async () => {
+  const options = await accessOptionsOfUpload({ secure: false });
+  assert.equal(options.secureOptions, undefined);
+});
+
+test('設定が ca を指定しているときは、その指定だけで検証する', async () => {
+  const options = await accessOptionsOfUpload({ secure: true, secureOptions: { ca: ['configured'], minVersion: 'TLSv1.2' } });
+  assert.deepEqual(options.secureOptions, { ca: ['configured'], minVersion: 'TLSv1.2' });
+});
+
+test('同梱の中間 CA は、Node が信頼する GlobalSign Root R46 が署名した CA の証明書である', () => {
+  const intermediate = new crypto.X509Certificate(fs.readFileSync(FTPS_INTERMEDIATE_CA));
+  const root = require('node:tls').rootCertificates
+    .map(pem => new crypto.X509Certificate(pem))
+    .find(certificate => certificate.subject.includes('CN=GlobalSign Root R46'));
+  assert.ok(root);
+  assert.equal(intermediate.ca, true);
+  assert.match(intermediate.subject, /CN=GlobalSign GCC R46 DV TLS CA 2025/);
+  assert.ok(intermediate.checkIssued(root));
+  assert.ok(intermediate.verify(root.publicKey));
+});

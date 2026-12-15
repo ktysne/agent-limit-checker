@@ -105,6 +105,12 @@ dry-run は、テスト、Release exe の発行、zip とサイト用ファイ�
 実設定ファイルは認証情報を含むため Git の対象外です。
 設定ファイルを用意できない環境では、`AGENT_LIMIT_CHECKER_FTP_HOST`、`AGENT_LIMIT_CHECKER_FTP_USER`、`AGENT_LIMIT_CHECKER_FTP_PASSWORD`、`AGENT_LIMIT_CHECKER_FTP_REMOTE_ROOT` を設定できます。
 
+配布先の FTPS サーバーは、自分の証明書だけを送り、中間 CA の証明書を送りません。
+Node は中間 CA を自分では取得しないので、`tools/release-site.js` は同梱の [`tools/certs/globalsign-gcc-r46-dv-tls-ca-2025.pem`](../tools/certs/globalsign-gcc-r46-dv-tls-ca-2025.pem) を、Node の既定の CA に足して検証します。
+設定の `secureOptions.ca` を指定したときは、その指定だけで検証します。
+サーバーの証明書の発行元が変わると、`unable to verify the first certificate` で送信に失敗します。
+そのときは、サーバーの証明書が指す発行元の証明書に差し替えます。
+
 ## 開発用の環境変数
 
 アプリが読む環境変数は次のとおりです。
