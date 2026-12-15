@@ -37,6 +37,13 @@ public sealed class PopoverPresentationTests
         Assert.Equal(expected, PopoverPresentation.NtfyStatus(new NtfySettings { TopicUrl = "https://ntfy.sh/test", NotifyFiveHour = reset, NotifyResetCreditsExpiry = expiry }));
 
     [Theory]
+    [InlineData("grok_unauthorized", "ログインすると次の更新で自動で復帰します。")]
+    [InlineData("grok_cli_missing", "Grok Build CLI が見つかりません。PATH に追加するか GROK_PATH に実行ファイルパスを設定してください。")]
+    [InlineData("grok_rpc_error", "")]
+    public void Grokのエラーに対応する案内を表示する(string code, string expected) =>
+        Assert.Equal(expected, PopoverPresentation.ErrorHint(code));
+
+    [Theory]
     [InlineData(500, 1040, 0, 0, 1920, 1040)]
     [InlineData(500, 0, 0, 40, 1920, 1040)]
     [InlineData(0, 500, 40, 0, 1880, 1080)]

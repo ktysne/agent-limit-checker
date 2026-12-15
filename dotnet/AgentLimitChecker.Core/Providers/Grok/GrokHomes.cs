@@ -6,6 +6,13 @@ public sealed record GrokAccount(string Id, string Label, string Home, string Au
 
 public static class GrokHomes
 {
+    /// <summary>ラベルが ".grok" なら "Grok Build"、それ以外は先頭の "." を除いたラベルを括弧で添える。</summary>
+    public static string AccountDisplayName(string label)
+    {
+        var suffix = label.TrimStart('.');
+        return label == ".grok" || suffix.Length == 0 ? "Grok Build" : $"Grok Build ({suffix})";
+    }
+
     public static string DefaultGrokHome(string? homeDir = null, IReadOnlyDictionary<string, string>? env = null)
     {
         var configured = CliPaths.Get(env ?? CliPaths.CurrentEnvironment(), "GROK_HOME");

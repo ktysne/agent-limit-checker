@@ -1,6 +1,7 @@
 using AgentLimitChecker.Core.Notifications;
 using AgentLimitChecker.Core.Providers;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 
 namespace AgentLimitChecker.Core.Shell;
@@ -9,6 +10,7 @@ public sealed record ShellError(string Code, string Message, double? RetryAfter 
 public sealed record ServiceResult(bool Ok, UsageSnapshot? Data = null, ShellError? Error = null);
 public sealed record AccountResult(CodexAccount Account, ServiceResult Result, string DisplayName,
     string? CustomName, string DefaultName);
+public sealed record GrokAccountResult(GrokAccount Account, ServiceResult Result, string DisplayName);
 public sealed record LoginProgress(bool Claude, IReadOnlyDictionary<string, bool> Codex);
 public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountResult> CodexAccounts,
     CodexAccount CodexDefaultAccount, long FetchedAt, AppSettings Settings, bool AutoLaunchEnabled,
@@ -16,6 +18,8 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
 {
     public bool ShowClaude => Settings.ShowClaude;
     public IReadOnlyList<CodexAccount> DiscoveredCodexAccounts { get; init; } = [];
+    public IReadOnlyList<GrokAccountResult> GrokAccounts { get; init; } = [];
+    public IReadOnlyList<GrokAccount> DiscoveredGrokAccounts { get; init; } = [];
     public bool ShowCodexLoading => CodexAccounts.Count == 0 &&
         (DiscoveredCodexAccounts.Count == 0 ? FetchedAt == 0 :
             DiscoveredCodexAccounts.Any(a => !Settings.HiddenCodexAccounts.Contains(a.Label)));
@@ -23,7 +27,10 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
 
     public NotificationSnapshot ToNotificationSnapshot() => new(
         Claude is null ? null : new("claude", "Claude", Claude.Ok, Claude.Data),
-        CodexAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray());
+        CodexAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray())
+    {
+        GrokAccounts = GrokAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray()
+    };
 }
 
 public enum TrayMenuKind { Normal, Separator, Checkbox, Radio }
@@ -52,11 +59,16 @@ public static class TrayPresentation
     {
         "claude_credentials_missing" or "claude_unauthorized" or "codex_rpc_error" or "codex_home_missing" => "login required",
         "claude_rate_limited" => "rate limited",
-        "codex_cli_missing" => "CLI missing",
-        "codex_timeout" or "claude_timeout" => "timeout",
+        "grok_unauthorized" => "login required",
+        "codex_cli_missing" or "grok_cli_missing" => "CLI missing",
+        "codex_timeout" or "claude_timeout" or "grok_timeout" => "timeout",
         "claude_network" => "network error",
         _ => "error"
     };
+    /// <summary>Grok Build は 5 時間枠が無いので、週次、無ければ月次の枠を使う。</summary>
+    public static RateLimit? GrokLimit(ServiceResult? service) => service is { Ok: true } ? service.Data?.Weekly ?? service.Data?.Monthly : null;
+    public static string GrokStatusLabel(GrokAccountResult account) =>
+        $"{account.DisplayName}: {(!account.Result.Ok ? ErrorSummary(account.Result.Error) : PercentLabel(GrokLimit(account.Result)?.Utilization))}";
     public static string ServiceStatusLabel(string name, ServiceResult? service) =>
         $"{name}: {(service is null ? "取得中" : !service.Ok ? ErrorSummary(service.Error) : PercentLabel(Utilization(service)))}";
 
@@ -66,6 +78,7 @@ public static class TrayPresentation
         if (snapshot.ShowClaude) lines.Add(ServiceStatusLabel("Claude", snapshot.Claude));
         if (snapshot.ShowCodexLoading) lines.Add(ServiceStatusLabel("Codex", null));
         lines.AddRange(snapshot.CodexAccounts.Select(a => ServiceStatusLabel(a.DisplayName, a.Result)));
+        lines.AddRange(snapshot.GrokAccounts.Select(GrokStatusLabel));
         if (lines.Count == 1) lines.Add(NoAccounts);
         var value = string.Join('\n', lines);
         if (value.Length <= 127) return value;
@@ -76,6 +89,15 @@ public static class TrayPresentation
     public static TrayMenuItem UsageMenuItem(string name, ServiceResult? service) => new(
         ($"{name} 5h:").PadRight(11) + (service is { Ok: false } ? ErrorSummary(service.Error) : PercentLabel(Utilization(service))), Enabled: false);
 
+    public static TrayMenuItem GrokMenuItem(GrokAccountResult account)
+    {
+        var monthly = account.Result.Data is { Weekly: null, Monthly: not null };
+        var heading = $"{account.DisplayName} {(monthly ? "月" : "週")}:";
+        // 表示名が長くて桁合わせの幅を超えても、値との間に空白を 1 つ残す。
+        return new(heading.PadRight(Math.Max(11, heading.Length + 1)) +
+            (account.Result.Ok ? PercentLabel(GrokLimit(account.Result)?.Utilization) : ErrorSummary(account.Result.Error)), Enabled: false);
+    }
+
     public static IReadOnlyList<TrayMenuItem> Menu(ShellSnapshot snapshot)
     {
         var accounts = snapshot.CodexAccounts;
@@ -85,6 +107,7 @@ public static class TrayPresentation
         if (snapshot.ShowClaude) items.Add(UsageMenuItem("Claude", snapshot.Claude));
         if (snapshot.ShowCodexLoading) items.Add(UsageMenuItem("Codex", null));
         items.AddRange(accounts.Select(a => UsageMenuItem(a.DisplayName, a.Result)));
+        items.AddRange(snapshot.GrokAccounts.Select(GrokMenuItem));
         if (items.Count == 0) items.Add(new(NoAccounts, Enabled: false));
         items.AddRange([
             new(Kind: TrayMenuKind.Separator), new("詳細を表示", "details"), new("今すぐ更新", "refresh")]);

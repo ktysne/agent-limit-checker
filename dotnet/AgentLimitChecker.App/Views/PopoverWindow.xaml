@@ -135,7 +135,7 @@
        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"/>
        <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{DynamicResource Muted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
-      <Button Grid.Column="1" Style="{StaticResource IconButton}" ToolTip="{Binding LoginTooltip}" Click="OnLogin" AutomationProperties.Name="{Binding LoginTooltip}">
+      <Button x:Name="LoginButton" Grid.Column="1" Style="{StaticResource IconButton}" ToolTip="{Binding LoginTooltip}" Click="OnLogin" AutomationProperties.Name="{Binding LoginTooltip}">
        <Grid Width="16" Height="17">
         <Viewbox x:Name="Key"><Canvas Width="20" Height="20" RenderTransformOrigin=".5,.5">
          <Canvas.RenderTransform><ScaleTransform ScaleY="-1"/></Canvas.RenderTransform>
@@ -181,6 +181,7 @@
     <DataTrigger Binding="{Binding Plan}" Value=""><Setter TargetName="Plan" Property="Visibility" Value="Collapsed"/></DataTrigger>
     <DataTrigger Binding="{Binding Loading}" Value="True"><Setter TargetName="Loading" Property="Visibility" Value="Visible"/></DataTrigger>
     <DataTrigger Binding="{Binding HasError}" Value="True"><Setter TargetName="Error" Property="Visibility" Value="Visible"/></DataTrigger>
+    <DataTrigger Binding="{Binding ShowLogin}" Value="False"><Setter TargetName="LoginButton" Property="Visibility" Value="Collapsed"/></DataTrigger>
    </DataTemplate.Triggers>
   </DataTemplate>
  </Window.Resources>
@@ -223,6 +224,7 @@
         <CheckBox x:Name="ClaudeVisible" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="OnClaudeVisible" AutomationProperties.Name="Claude Code"/>
        </Grid>
        <StackPanel x:Name="CodexVisibilityFields"/>
+       <StackPanel x:Name="GrokVisibilityFields"/>
       </StackPanel>
      </Border>
      <Border x:Name="NamesGroup" BorderBrush="{DynamicResource FieldBorder}" BorderThickness="0,1,0,0" Margin="0,2,0,8" Padding="0,8,0,0">

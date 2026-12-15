@@ -12,4 +12,8 @@ public sealed record NotificationServiceSnapshot(
 /// <summary>リセット時刻とリセット権期限の通知に使うサービス別利用状況。</summary>
 public sealed record NotificationSnapshot(
     NotificationServiceSnapshot? Claude,
-    IReadOnlyList<NotificationServiceSnapshot> CodexAccounts);
+    IReadOnlyList<NotificationServiceSnapshot> CodexAccounts)
+{
+    /// <summary>ServiceId は GrokAccount.Id で、そのまま通知の識別子に使う。</summary>
+    public IReadOnlyList<NotificationServiceSnapshot> GrokAccounts { get; init; } = [];
+}

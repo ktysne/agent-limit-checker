@@ -46,6 +46,27 @@ public sealed class NtfyNotifierTests
     }
 
     [Fact]
+    public void CollectResetEvents_IncludesGrokWeeklyResetKeyedByAccountIdAndSkipsMonthly()
+    {
+        var snapshot = MakeSnapshot(null, []) with
+        {
+            GrokAccounts =
+            [
+                new("grok:.grok", "Grok Build", true, Usage(weekly: Limit(SampleNow + 3 * 86_400_000))),
+                new("grok:.grok-work", "Grok Build (grok-work)", true,
+                    new UsageSnapshot(null, null, [], null, null, null, Monthly: Limit(SampleNow + 20 * 86_400_000))),
+            ],
+        };
+
+        var events = NtfyResetNotifier.CollectResetEvents(snapshot, new NtfySettings { NotifyFiveHour = true, NotifyWeekly = true });
+
+        var grok = Assert.Single(events);
+        Assert.Equal("grok:.grok:weekly", grok.Key);
+        Assert.Equal("grok:.grok", grok.ServiceId);
+        Assert.StartsWith("Grok Build の週次リセット時刻です。", NtfyResetNotifier.BuildResetMessage(grok).Message);
+    }
+
+    [Fact]
     public void CollectResetEvents_KeepsPlainCodexLabelForSingleAccount()
     {
         var snapshot = SampleSnapshot(SampleNow);

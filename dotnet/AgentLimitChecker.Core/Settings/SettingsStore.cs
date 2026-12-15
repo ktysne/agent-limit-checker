@@ -100,7 +100,7 @@ public sealed class SettingsStore
             foreach (var property in raw)
             {
                 if (property.Key is "pollingIntervalSec" or "autoLaunch" or "ntfy" or "codexAccountNames" or
-                    "checkForUpdatesOnStartup" or "showClaude" or "hiddenCodexAccounts") continue;
+                    "checkForUpdatesOnStartup" or "showClaude" or "hiddenCodexAccounts" or "hiddenGrokAccounts") continue;
                 if (property.Value is not null)
                 {
                     additionalProperties[property.Key] = JsonSerializer.Deserialize<JsonElement>(property.Value.ToJsonString());
@@ -129,6 +129,9 @@ public sealed class SettingsStore
             ShowClaude = raw?["showClaude"] is null || IsTruthy(raw["showClaude"]),
             HiddenCodexAccounts = raw?["hiddenCodexAccounts"] is JsonArray hidden
                 ? hidden.Select(ReadTrimmedString).Where(label => label.Length > 0).Distinct(StringComparer.Ordinal).ToArray()
+                : [],
+            HiddenGrokAccounts = raw?["hiddenGrokAccounts"] is JsonArray hiddenGrok
+                ? hiddenGrok.Select(ReadTrimmedString).Where(label => label.Length > 0).Distinct(StringComparer.Ordinal).ToArray()
                 : [],
             AdditionalProperties = additionalProperties,
         };

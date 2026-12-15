@@ -92,4 +92,11 @@ public sealed class GrokHomesTests
         Directory.CreateDirectory(Path.Combine(dir.Root, ".grok"));
         Assert.Empty(GrokHomes.DiscoverGrokHomes(dir.Root, Empty));
     }
+
+    [Theory]
+    [InlineData(".grok", "Grok Build")]
+    [InlineData(".grok-work", "Grok Build (grok-work)")]
+    [InlineData(".grok2", "Grok Build (grok2)")]
+    public void DisplayNameDropsTheLeadingDotAndOmitsTheDefaultLabel(string label, string expected) =>
+        Assert.Equal(expected, GrokHomes.AccountDisplayName(label));
 }

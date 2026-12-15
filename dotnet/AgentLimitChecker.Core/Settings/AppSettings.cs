@@ -26,6 +26,9 @@ public sealed class AppSettings
     [JsonPropertyName("hiddenCodexAccounts")]
     public string[] HiddenCodexAccounts { get; init; } = [];
 
+    [JsonPropertyName("hiddenGrokAccounts")]
+    public string[] HiddenGrokAccounts { get; init; } = [];
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement> AdditionalProperties { get; init; } = new(StringComparer.Ordinal);
 

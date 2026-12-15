@@ -3,6 +3,7 @@ using AgentLimitChecker.Core.Notifications;
 using AgentLimitChecker.Core.Providers;
 using AgentLimitChecker.Core.Providers.Claude;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 using AgentLimitChecker.Core.Shell;
 
@@ -11,6 +12,9 @@ namespace AgentLimitChecker.Tests;
 public sealed class ShellControllerTests
 {
     private static UsageSnapshot Usage(double utilization = .5) => new(new(utilization, 2000000), null, [], null, null, "Pro");
+    private static UsageSnapshot GrokUsage(double utilization) => new(null, new(utilization, 2000000), [], null, null, "SuperGrok");
+    private static GrokAccount GrokHome(string label) =>
+        new("grok:" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok");
 
     internal sealed class FakeAutoLaunchService : IAutoLaunchService
     {
@@ -651,6 +655,125 @@ public sealed class ShellControllerTests
         Assert.Null(await runtime.FileSignatureAsync(file));
     }
 
+    [Fact]
+    public async Task NoGrokHomesLeaveGrokOutOfEverySurface()
+    {
+        using var h = new Harness();
+
+        await h.Controller.RefreshNowAsync();
+
+        var snapshot = h.Controller.Snapshot;
+        Assert.Empty(snapshot.GrokAccounts);
+        Assert.Empty(snapshot.DiscoveredGrokAccounts);
+        Assert.DoesNotContain("Grok", TrayPresentation.Tooltip(snapshot));
+        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.Contains("Grok", StringComparison.Ordinal));
+        Assert.Empty(Assert.Single(h.Notifications).GrokAccounts);
+    }
+
+    [Fact]
+    public async Task SlowGrokDoesNotDelayClaudeAndCodexAndIsNotFetchedTwice()
+    {
+        using var h = new Harness();
+        h.GrokHomes = [GrokHome(".grok")];
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var grokFetches = 0;
+        h.GrokFetch = _ =>
+        {
+            Interlocked.Increment(ref grokFetches);
+            return pending.Task;
+        };
+        var shown = new TaskCompletionSource<ShellSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Controller.SnapshotChanged += snapshot => { if (snapshot.FetchedAt != 0) shown.TrySetResult(snapshot); };
+
+        var refresh = h.Controller.RefreshNowAsync();
+        var first = await shown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(first.Claude?.Ok);
+        Assert.True(Assert.Single(first.CodexAccounts).Result.Ok);
+        Assert.Empty(first.GrokAccounts);
+        Assert.Equal(h.GrokHomes, first.DiscoveredGrokAccounts);
+        Assert.True(first.IsPolling);
+        Assert.False(refresh.IsCompleted);
+
+        var overlapped = h.Controller.RefreshNowAsync();
+        pending.SetResult(GrokUsage(.3));
+        await Task.WhenAll(refresh, overlapped).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var last = h.Controller.Snapshot;
+        Assert.False(last.IsPolling);
+        var grok = Assert.Single(last.GrokAccounts);
+        Assert.Equal("Grok Build", grok.DisplayName);
+        Assert.Equal(.3, grok.Result.Data!.Weekly!.Utilization);
+        Assert.Equal(1, grokFetches);
+        Assert.Equal("grok:.grok", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
+    }
+
+    [Fact]
+    public async Task HiddenGrokHomesAreNotFetchedAndStillCountAsDiscovered()
+    {
+        using var h = new Harness();
+        h.GrokHomes = [GrokHome(".grok"), GrokHome(".grok-work")];
+        h.Settings.Save(new JsonObject { ["hiddenGrokAccounts"] = new JsonArray(".grok-work") });
+        var fetched = new List<string>();
+        h.GrokFetch = home =>
+        {
+            lock (fetched) fetched.Add(home);
+            return Task.FromResult(GrokUsage(.3));
+        };
+
+        await h.Controller.RefreshNowAsync();
+
+        Assert.Equal(["C:/test/.grok"], fetched);
+        Assert.Equal(h.GrokHomes, h.Controller.Snapshot.DiscoveredGrokAccounts);
+        Assert.Equal("Grok Build", Assert.Single(h.Controller.Snapshot.GrokAccounts).DisplayName);
+
+        await h.Controller.SetGrokAccountVisible(".grok-work", true);
+
+        Assert.Empty(h.Settings.Load().HiddenGrokAccounts);
+        Assert.Equal(["Grok Build", "Grok Build (grok-work)"], h.Controller.Snapshot.GrokAccounts.Select(a => a.DisplayName));
+
+        await h.Controller.SetGrokAccountVisible(".grok", false);
+
+        Assert.Equal([".grok"], h.Settings.Load().HiddenGrokAccounts);
+        Assert.Equal("Grok Build (grok-work)", Assert.Single(h.Controller.Snapshot.GrokAccounts).DisplayName);
+        Assert.Equal("grok:.grok-work", Assert.Single(h.Notifications[^1].GrokAccounts).ServiceId);
+    }
+
+    [Fact]
+    public async Task GrokResultFinishedAfterHidingTheAccountIsDiscarded()
+    {
+        using var h = new Harness();
+        h.GrokHomes = [GrokHome(".grok")];
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.GrokFetch = _ => pending.Task;
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Controller.SnapshotChanged += snapshot => { if (snapshot.FetchedAt != 0) shown.TrySetResult(); };
+        var refresh = h.Controller.RefreshNowAsync();
+        await shown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await h.Controller.SetGrokAccountVisible(".grok", false);
+        pending.SetResult(GrokUsage(.3));
+        await refresh;
+
+        Assert.Empty(h.Controller.Snapshot.GrokAccounts);
+        Assert.Empty(h.Notifications[^1].GrokAccounts);
+    }
+
+    [Fact]
+    public async Task GrokFailureIsKeptAsAnErrorRow()
+    {
+        using var h = new Harness();
+        h.GrokHomes = [GrokHome(".grok")];
+        h.GrokFetch = _ => throw new ProviderException("grok_unauthorized", "ログインしていません");
+
+        await h.Controller.RefreshNowAsync();
+
+        var grok = Assert.Single(h.Controller.Snapshot.GrokAccounts);
+        Assert.False(grok.Result.Ok);
+        Assert.Equal("grok_unauthorized", grok.Result.Error!.Code);
+        Assert.Contains("Grok Build: login required", TrayPresentation.Tooltip(h.Controller.Snapshot));
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly ProviderTestDirectory directory = new();
@@ -664,6 +787,8 @@ public sealed class ShellControllerTests
         public IReadOnlyList<CodexAccount> Homes { get; set; }
         public Func<Task<UsageSnapshot>> ClaudeFetch { get; set; } = () => Task.FromResult(Usage());
         public Func<string, Task<UsageSnapshot>> CodexFetch { get; set; } = _ => Task.FromResult(Usage());
+        public IReadOnlyList<GrokAccount> GrokHomes { get; set; } = [];
+        public Func<string, Task<UsageSnapshot>> GrokFetch { get; set; } = _ => Task.FromResult(GrokUsage(.3));
         public List<string?> StoppedHomes { get; } = [];
         public List<NotificationSnapshot> Notifications { get; } = [];
         public List<string> Logs { get; } = [];
@@ -678,7 +803,8 @@ public sealed class ShellControllerTests
             {
                 FetchClaude = () => ClaudeFetch(), FetchCodex = home => CodexFetch(home), DiscoverHomes = () => Homes,
                 DefaultAccount = () => Default, ClaudeCredentialsFile = "C:/test/claude/.credentials.json",
-                ShutdownCodex = home => StoppedHomes.Add(home), ShutdownClaude = () => ClaudeShutdowns++
+                ShutdownCodex = home => StoppedHomes.Add(home), ShutdownClaude = () => ClaudeShutdowns++,
+                DiscoverGrokHomes = () => GrokHomes, FetchGrok = home => GrokFetch(home)
             }, Runtime, Launcher, AutoLaunch, snapshot => Notifications.Add(snapshot),
                 () => NotificationDisposals++, "4.0.0", Logs.Add);
         }

@@ -11,6 +11,7 @@ using AgentLimitChecker.Core;
 using AgentLimitChecker.Core.Notifications;
 using AgentLimitChecker.Core.Providers.Claude;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 using AgentLimitChecker.Core.Shell;
 using Microsoft.Win32;
@@ -128,8 +129,9 @@ public partial class App : System.Windows.Application
 #endif
         var claude = new ClaudeProvider();
         var codex = new CodexProvider();
+        var grok = new GrokProvider();
         var notifier = new NtfyResetNotifier(settings.Load, logger: _logger);
-        _shell = new ShellController(settings, ShellProviders.Create(claude, codex), new ShellRuntime(_logger.Error),
+        _shell = new ShellController(settings, ShellProviders.Create(claude, codex, grok), new ShellRuntime(_logger.Error),
             new LoginLauncher(_logger), autoLaunch, notifier.Update, notifier.Dispose, GetVersion(), _logger.Info);
         _updates = new AppUpdateController(GetVersion(), Shutdown, _logger.Info);
         _updateMonitor = new UpdateMonitor(new ShellRuntime(_logger.Error), _updates.CheckAsync);
@@ -208,6 +210,9 @@ public partial class App : System.Windows.Application
         if (_lastTraySnapshot is { } previousSnapshot && previousSnapshot.FetchedAt == snapshot.FetchedAt &&
             ReferenceEquals(previousSnapshot.CodexAccounts, snapshot.CodexAccounts) &&
             ReferenceEquals(previousSnapshot.DiscoveredCodexAccounts, snapshot.DiscoveredCodexAccounts) &&
+            ReferenceEquals(previousSnapshot.GrokAccounts, snapshot.GrokAccounts) &&
+            ReferenceEquals(previousSnapshot.DiscoveredGrokAccounts, snapshot.DiscoveredGrokAccounts) &&
+            previousSnapshot.Settings.HiddenGrokAccounts.SequenceEqual(snapshot.Settings.HiddenGrokAccounts) &&
             previousSnapshot.ShowClaude == snapshot.ShowClaude &&
             previousSnapshot.Settings.HiddenCodexAccounts.SequenceEqual(snapshot.Settings.HiddenCodexAccounts) &&
             previousSnapshot.Claude == snapshot.Claude && previousSnapshot.AutoLaunchEnabled == snapshot.AutoLaunchEnabled &&

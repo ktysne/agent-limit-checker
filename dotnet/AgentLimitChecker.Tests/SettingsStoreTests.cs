@@ -21,7 +21,8 @@ public sealed class SettingsStoreTests
           },
           "codexAccountNames": {},
           "showClaude": true,
-          "hiddenCodexAccounts": []
+          "hiddenCodexAccounts": [],
+          "hiddenGrokAccounts": []
         }
         """.ReplaceLineEndings("\n");
 
@@ -187,7 +188,7 @@ public sealed class SettingsStoreTests
         store.Save(new JsonObject());
 
         Assert.Equal(FullSettingsJson.Replace("  \"ntfy\":", "  \"checkForUpdatesOnStartup\": true,\n  \"ntfy\":")[..^2]
-            + ",\n  \"showClaude\": true,\n  \"hiddenCodexAccounts\": []\n}",
+            + ",\n  \"showClaude\": true,\n  \"hiddenCodexAccounts\": [],\n  \"hiddenGrokAccounts\": []\n}",
             File.ReadAllText(path, Encoding.UTF8));
     }
 
@@ -263,6 +264,7 @@ public sealed class SettingsStoreTests
         var settings = Normalize("{}");
         Assert.True(settings.ShowClaude);
         Assert.Empty(settings.HiddenCodexAccounts);
+        Assert.Empty(settings.HiddenGrokAccounts);
     }
 
     [Theory]
@@ -321,6 +323,49 @@ public sealed class SettingsStoreTests
         Assert.Equal("Main", saved.CodexAccountNames[".codex"]);
         Assert.True(saved.Ntfy.NotifyWeekly);
         Assert.Equal(42, saved.AdditionalProperties["futureOption"].GetInt32());
+    }
+
+    [Theory]
+    [InlineData("\".grok\"")]
+    [InlineData("42")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void NormalizeSettings_OnlyAnArrayCanHideGrokAccounts(string value)
+    {
+        var settings = Normalize($"{{\"hiddenGrokAccounts\":{value}}}");
+        Assert.Empty(settings.HiddenGrokAccounts);
+        Assert.DoesNotContain("hiddenGrokAccounts", settings.AdditionalProperties.Keys);
+    }
+
+    [Fact]
+    public void NormalizeSettings_HiddenGrokLabelsAreDistinctNonblankStrings()
+    {
+        var settings = Normalize("""
+            {"hiddenGrokAccounts":[".grok"," .grok ","", " ", 42, null, {}, true, ".grok-work"]}
+            """);
+        Assert.Equal([".grok", ".grok-work"], settings.HiddenGrokAccounts);
+        Assert.Empty(settings.HiddenCodexAccounts);
+        Assert.DoesNotContain("hiddenGrokAccounts", settings.AdditionalProperties.Keys);
+    }
+
+    [Fact]
+    public void Save_ReplacesHiddenGrokLabelsAndKeepsOtherSettingsAndUnknownKeys()
+    {
+        using var directory = new ProviderTestDirectory();
+        var path = Path.Combine(directory.Root, "settings.json");
+        File.WriteAllText(path, """
+            {"pollingIntervalSec":60,"hiddenCodexAccounts":[".codex"],"futureOption":42,"hiddenGrokAccounts":[".grok"]}
+            """);
+        var store = new SettingsStore(path);
+
+        store.Save(JsonNode.Parse("""{"hiddenGrokAccounts":[".grok-work"]}""") as JsonObject);
+
+        var saved = new SettingsStore(path).Load();
+        Assert.Equal([".grok-work"], saved.HiddenGrokAccounts);
+        Assert.Equal([".codex"], saved.HiddenCodexAccounts);
+        Assert.Equal(60, saved.PollingIntervalSec);
+        Assert.Equal(42, saved.AdditionalProperties["futureOption"].GetInt32());
+        Assert.Contains("\"hiddenGrokAccounts\": [\n    \".grok-work\"\n  ]", File.ReadAllText(path, Encoding.UTF8));
     }
 
     private static AppSettings Normalize(string json) => SettingsStore.Normalize(JsonNode.Parse(json));

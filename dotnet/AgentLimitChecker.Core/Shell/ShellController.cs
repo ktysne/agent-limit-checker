@@ -3,6 +3,7 @@ using AgentLimitChecker.Core.Notifications;
 using AgentLimitChecker.Core.Providers;
 using AgentLimitChecker.Core.Providers.Claude;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 
 namespace AgentLimitChecker.Core.Shell;
@@ -27,6 +28,8 @@ public sealed class ShellController : IDisposable
     private ServiceResult? claude;
     private IReadOnlyList<AccountResult> accounts = [];
     private IReadOnlyList<CodexAccount> discoveredAccounts = [];
+    private IReadOnlyList<GrokAccountResult> grokAccounts = [];
+    private IReadOnlyList<GrokAccount> discoveredGrokAccounts = [];
     private HashSet<string> knownHomes = [];
     private long fetchedAt;
     private long lastAutoLoginAt;
@@ -55,7 +58,7 @@ public sealed class ShellController : IDisposable
         settings.Load(), autoLaunch.IsEnabled, polling, theme, version,
         new(watchers.ContainsKey("claude"), watchers.Keys.Where(k => k.StartsWith("codex:", StringComparison.Ordinal))
             .ToDictionary(k => k[6..], _ => true, StringComparer.Ordinal)))
-        { DiscoveredCodexAccounts = discoveredAccounts };
+        { DiscoveredCodexAccounts = discoveredAccounts, GrokAccounts = grokAccounts, DiscoveredGrokAccounts = discoveredGrokAccounts };
 
     private void Publish() => SnapshotChanged?.Invoke(BuildSnapshot());
 
@@ -98,10 +101,14 @@ public sealed class ShellController : IDisposable
         try
         {
             // 探索とプロバイダの同期部分も UI スレッドから離す。
-            var discovered = await Task.Run(providers.DiscoverHomes).ConfigureAwait(false);
+            var (discovered, grokDiscovered) = await Task.Run(() => (providers.DiscoverHomes(), providers.DiscoverGrokHomes())).ConfigureAwait(false);
             var claudeTask = SettleAsync(configAtStart, "claude", config => config.ShowClaude, providers.FetchClaude);
             var codexTasks = discovered.Select(a => SettleAsync(configAtStart, "codex:" + a.Label,
                 config => !config.HiddenCodexAccounts.Contains(a.Label), () => providers.FetchCodex(a.Home))).ToArray();
+            // Grok Build は期限切れの token の更新待ちで 15 秒以上かかりうるため、Claude と Codex の反映を待たせず、
+            // そろった後に別の反映として扱う。
+            var grokTasks = grokDiscovered.Select(a => SettleAsync(configAtStart, "grok:" + a.Label,
+                config => !config.HiddenGrokAccounts.Contains(a.Label), () => providers.FetchGrok(a.Home))).ToArray();
             await Task.WhenAll(codexTasks.Prepend(claudeTask)).ConfigureAwait(false);
             lock (gate)
             {
@@ -144,8 +151,33 @@ public sealed class ShellController : IDisposable
                             "Codex のホームディレクトリが見つかりません (~/.codex*)"))));
                 }
                 accounts = Decorate(results);
+                discoveredGrokAccounts = grokDiscovered;
+                // Grok の取得が終わるまでは前回の結果を、見つからなくなったか非表示になったものを除いて残す。
+                grokAccounts = grokAccounts.Where(a => !config.HiddenGrokAccounts.Contains(a.Account.Label) &&
+                    grokDiscovered.Any(d => d.Id == a.Account.Id)).ToArray();
                 fetchedAt = runtime.NowMilliseconds;
                 reauthPending = IsClaudeAuthError(claude?.Error?.Code);
+                // Grok の取得が残っているあいだは、取得を重ねないよう polling を保つ。
+                polling = grokTasks.Length > 0;
+                notify(BuildSnapshot().ToNotificationSnapshot());
+                Publish();
+            }
+            if (grokTasks.Length == 0) return;
+            await Task.WhenAll(grokTasks).ConfigureAwait(false);
+            lock (gate)
+            {
+                if (disposed) return;
+                var config = settings.Load();
+                var grokResults = new List<GrokAccountResult>();
+                for (var i = 0; i < grokDiscovered.Count; i++)
+                {
+                    var account = grokDiscovered[i];
+                    var (result, generation) = grokTasks[i].Result;
+                    if (config.HiddenGrokAccounts.Contains(account.Label) || result is null ||
+                        generation != visibilityGenerations.GetValueOrDefault("grok:" + account.Label)) continue;
+                    grokResults.Add(new(account, result, GrokHomes.AccountDisplayName(account.Label)));
+                }
+                grokAccounts = grokResults;
                 polling = false;
                 notify(BuildSnapshot().ToNotificationSnapshot());
                 Publish();
@@ -313,6 +345,32 @@ public sealed class ShellController : IDisposable
                     StopCodex(account.Home);
                     knownHomes.Remove(account.Home);
                 }
+                notify(BuildSnapshot().ToNotificationSnapshot());
+            }
+            Publish();
+        }
+        return visible ? RefreshAfterAsync(stale) : Task.CompletedTask;
+    }
+
+    public Task SetGrokAccountVisible(string label, bool visible)
+    {
+        Task? stale;
+        lock (gate)
+        {
+            if (disposed || (!visible && !discoveredGrokAccounts.Any(a => a.Label == label))) return Task.CompletedTask;
+            var hidden = settings.Load().HiddenGrokAccounts.ToList();
+            if (visible ? !hidden.Remove(label) : hidden.Contains(label)) return Task.CompletedTask;
+            if (!visible) hidden.Add(label);
+            settings.Save(new JsonObject
+            {
+                ["hiddenGrokAccounts"] = new JsonArray(hidden.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray())
+            });
+            var key = "grok:" + label;
+            visibilityGenerations[key] = visibilityGenerations.GetValueOrDefault(key) + 1;
+            stale = polling ? refreshTask : null;
+            if (!visible)
+            {
+                grokAccounts = grokAccounts.Where(a => a.Account.Label != label).ToArray();
                 notify(BuildSnapshot().ToNotificationSnapshot());
             }
             Publish();
