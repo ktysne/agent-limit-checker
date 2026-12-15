@@ -340,6 +340,8 @@ public sealed class NtfyResetNotifier : IDisposable
             yield return claude with { ServiceId = "claude", DisplayName = "Claude Code" };
         foreach (var account in snapshot.CodexAccounts)
             yield return account with { ServiceId = $"codex:{account.ServiceId}" };
+        foreach (var account in snapshot.GrokAccounts)
+            yield return account;
     }
 
     private static bool IsWindowTypeEnabled(NtfySettings config, string windowType) => windowType switch

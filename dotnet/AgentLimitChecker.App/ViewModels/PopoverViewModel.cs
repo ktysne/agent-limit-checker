@@ -12,6 +12,8 @@ public sealed record ServiceViewModel(string Title, string Subtitle, string Bran
     string ErrorHint, IReadOnlyList<MeterViewModel> Meters, IReadOnlyList<CreditViewModel> Credits)
 {
     public bool HasError => ErrorTitle.Length > 0;
+    // Grok Build のログインは利用者がターミナルで行い、アプリからは開かない。
+    public bool ShowLogin => Target != "grok";
 }
 
 public sealed class PopoverViewModel : INotifyPropertyChanged
@@ -37,6 +39,8 @@ public sealed class PopoverViewModel : INotifyPropertyChanged
             services.Add(Build(account.DisplayName, string.IsNullOrEmpty(account.CustomName) ? "" : account.Account.Label,
                 "#10a37f", "codex", account.Account.Id, account.Result,
                 snapshot.LoginInProgress.Codex.GetValueOrDefault(account.Account.Id), now));
+        foreach (var account in snapshot.GrokAccounts)
+            services.Add(Build(account.DisplayName, "", "#8a8a8a", "grok", account.Account.Id, account.Result, false, now));
         Services = services;
         Footer = PopoverPresentation.Footer(snapshot.FetchedAt, snapshot.AppVersion);
         DefaultLoginLabel = snapshot.DiscoveredCodexAccounts.Count > 0 && snapshot.CanCreateDefaultCodexHome
@@ -65,6 +69,7 @@ public sealed class PopoverViewModel : INotifyPropertyChanged
             PopoverPresentation.ResetText(limit.ResetsAt, now), compact));
         if (usage?.FiveHour is { } five) AddMeter("5時間", five, false);
         if (usage?.Weekly is { } weekly) AddMeter(PopoverPresentation.WeeklyLabel(weekly.Utilization, weekly.ResetsAt, now), weekly, true);
+        if (usage?.Monthly is { } monthly) AddMeter("月間", monthly, true);
         foreach (var scope in usage?.WeeklyScoped ?? [])
             AddMeter(PopoverPresentation.WeeklyLabel(scope.Utilization, scope.ResetsAt, now, scope.Label), new(scope.Utilization, scope.ResetsAt), true);
         if (usage?.CloudCredit is { } cloud && PopoverPresentation.Credit(Math.Max(0, cloud.Remaining), "USD", true) is { } remaining &&

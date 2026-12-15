@@ -1,5 +1,6 @@
 using AgentLimitChecker.Core.Providers;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 using AgentLimitChecker.Core.Shell;
 
@@ -13,6 +14,12 @@ public sealed class TrayPresentationTests
         claude, accounts, Default, 0, new AppSettings { PollingIntervalSec = 120 }, true, false, "light", "4.0.0", new(false, new Dictionary<string, bool>()));
     private static AccountResult Account(string id, string label, string name, ServiceResult result, bool isDefault = false) =>
         new(new(id, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", isDefault), result, name, null, name);
+
+    private static GrokAccountResult GrokAccount(string label, string name, ServiceResult result) =>
+        new(new("grok:c:/test/" + label, label, "C:/test/" + label, "C:/test/" + label + "/auth.json", label == ".grok"), result, name);
+    private static ServiceResult GrokWeekly(double utilization) => new(true, new(null, new RateLimit(utilization, null), [], null, null, null));
+    private static ServiceResult GrokMonthly(double utilization) =>
+        new(true, new(null, null, [], null, null, null, Monthly: new RateLimit(utilization, null)));
 
     [Theory]
     [InlineData(null, "--%")]
@@ -32,6 +39,10 @@ public sealed class TrayPresentationTests
     [InlineData("codex_rpc_error", "login required")]
     [InlineData("codex_home_missing", "login required")]
     [InlineData("codex_timeout", "timeout")]
+    [InlineData("grok_unauthorized", "login required")]
+    [InlineData("grok_cli_missing", "CLI missing")]
+    [InlineData("grok_timeout", "timeout")]
+    [InlineData("grok_rpc_error", "error")]
     [InlineData("claude_timeout", "timeout")]
     [InlineData("claude_network", "network error")]
     [InlineData("unknown", "error")]
@@ -45,6 +56,61 @@ public sealed class TrayPresentationTests
             Account("review", ".codex-review", "Review", new(false, Error: new("codex_timeout", "ignored"))));
         Assert.Equal("Agent Limit Checker\nClaude: 13%\nCodex Main: 90%\nReview: timeout", TrayPresentation.Tooltip(snapshot));
         Assert.Equal("Claude: --%", TrayPresentation.ServiceStatusLabel("Claude", Success(null)));
+    }
+
+    [Fact]
+    public void TooltipAndMenuListGrokAfterCodexUsingWeeklyThenMonthly()
+    {
+        var snapshot = Snapshot(Success(.5), Account("default", ".codex", "Codex", Success(.9), true)) with
+        {
+            GrokAccounts =
+            [
+                GrokAccount(".grok", "Grok Build", GrokWeekly(.25)),
+                GrokAccount(".grok-work", "Grok Build (grok-work)", GrokMonthly(.6)),
+                GrokAccount(".grok-old", "Grok Build (grok-old)", new(false, Error: new("grok_unauthorized", "ignored"))),
+            ],
+        };
+
+        Assert.Equal("Agent Limit Checker\nClaude: 50%\nCodex: 90%\nGrok Build: 25%\nGrok Build (grok-work): 60%\nGrok Build (grok-old): login required",
+            TrayPresentation.Tooltip(snapshot));
+        var menu = TrayPresentation.Menu(snapshot);
+        Assert.Equal(new[] { "Claude 5h: 50%", "Codex 5h:  90%", "Grok Build 週: 25%",
+            "Grok Build (grok-work) 月: 60%", "Grok Build (grok-old): login required" }, menu.Take(5).Select(m => m.Label));
+        Assert.All(menu.Take(5), m => Assert.False(m.Enabled));
+        Assert.DoesNotContain(menu, item => item.Command is not null && item.Command.Contains("grok", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GrokMenuHeadingHasNoPeriodWhenFetchFailedOrHasNoData(bool okWithoutData)
+    {
+        var result = okWithoutData ? new ServiceResult(true, null) : new ServiceResult(false, Error: new("grok_rpc_error", "failed"));
+        var item = TrayPresentation.GrokMenuItem(GrokAccount(".grok", "Grok Build", result));
+        Assert.StartsWith("Grok Build: ", item.Label);
+        Assert.DoesNotContain("週", item.Label);
+        Assert.DoesNotContain("月", item.Label);
+    }
+
+    [Fact]
+    public void TooltipAndMenuHaveNoGrokRowWhenNoGrokHomeWasFound()
+    {
+        var snapshot = Snapshot(Success(.5), Account("default", ".codex", "Codex", Success(.9), true));
+
+        Assert.DoesNotContain("Grok", TrayPresentation.Tooltip(snapshot));
+        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.Contains("Grok", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TrayIconUtilizationIgnoresGrok()
+    {
+        var snapshot = Snapshot(Success(.5), Account("default", ".codex", "Codex", Success(.4), true)) with
+        {
+            GrokAccounts = [GrokAccount(".grok", "Grok Build", GrokWeekly(.99))],
+        };
+
+        Assert.Equal(.5, TrayPresentation.Utilization(snapshot.Claude));
+        Assert.Equal(.4, TrayPresentation.CodexUtilization(snapshot));
     }
 
     [Fact]

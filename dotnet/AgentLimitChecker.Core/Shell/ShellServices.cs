@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using AgentLimitChecker.Core.Providers;
 using AgentLimitChecker.Core.Providers.Claude;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
 
 namespace AgentLimitChecker.Core.Shell;
@@ -103,8 +104,14 @@ public sealed class ShellProviders
     public required string ClaudeCredentialsFile { get; init; }
     public required Action<string?> ShutdownCodex { get; init; }
     public required Action ShutdownClaude { get; init; }
+    // Grok Build のホームが無ければ探索は空の一覧を返し、取得は呼ばれない。
+    public Func<IReadOnlyList<GrokAccount>> DiscoverGrokHomes { get; init; } = () => [];
+    public Func<string, Task<UsageSnapshot>> FetchGrok { get; init; } = GrokUnavailable;
 
-    public static ShellProviders Create(ClaudeProvider claude, CodexProvider codex) => new()
+    private static Task<UsageSnapshot> GrokUnavailable(string home) =>
+        Task.FromException<UsageSnapshot>(new ProviderException("grok_cli_missing", "Grok Build CLI (grok) が見つかりません。"));
+
+    public static ShellProviders Create(ClaudeProvider claude, CodexProvider codex, GrokProvider? grok = null) => new()
     {
         FetchClaude = () => claude.FetchAsync(), FetchCodex = home => codex.FetchAsync(home),
         DiscoverHomes = () => CodexHomes.DiscoverCodexHomes(),
@@ -115,6 +122,8 @@ public sealed class ShellProviders
                 home, CodexProvider.AuthFilePath(home), true);
         },
         ClaudeCredentialsFile = ClaudeProvider.CredentialsPath(),
-        ShutdownCodex = home => { if (home is null) codex.Dispose(); else codex.Shutdown(home); }, ShutdownClaude = claude.Dispose
+        ShutdownCodex = home => { if (home is null) codex.Dispose(); else codex.Shutdown(home); }, ShutdownClaude = claude.Dispose,
+        DiscoverGrokHomes = grok is null ? () => [] : () => GrokHomes.DiscoverGrokHomes(),
+        FetchGrok = grok is null ? GrokUnavailable : home => grok.FetchAsync(home)
     };
 }

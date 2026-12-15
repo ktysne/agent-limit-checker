@@ -7,7 +7,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentLimitChecker.Core.Providers.Codex;
 
-internal sealed record CodexStartInfo(string FileName, string Arguments, IReadOnlyDictionary<string, string> Environment);
+internal sealed record CodexStartInfo(string FileName, string Arguments, IReadOnlyDictionary<string, string> Environment,
+    string? WorkingDirectory = null);
 
 internal interface ICodexProcess : IDisposable
 {
@@ -17,6 +18,8 @@ internal interface ICodexProcess : IDisposable
     event Action? Failed;
     void StartReading();
     void WriteLine(string line);
+    /// <summary>標準入力を閉じて子プロセスへ EOF を伝える。プロセスは終了させない。</summary>
+    void CloseInput() { }
 }
 
 internal sealed class CodexProcess : ICodexProcess
@@ -89,7 +92,7 @@ internal sealed class CodexProcess : ICodexProcess
                 // 孫プロセスの生成前にジョブへ登録するため、一時停止状態で起動する。
                 if (!Native.CreateProcess(null, new StringBuilder($"\"{info.FileName}\" {info.Arguments}"), IntPtr.Zero, IntPtr.Zero,
                     true, Native.CreateNoWindow | Native.CreateSuspended | Native.CreateUnicodeEnvironment | Native.ExtendedStartupInfoPresent,
-                    environment, null, ref startup, out child)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    environment, info.WorkingDirectory, ref startup, out child)) throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             finally
             {
@@ -141,6 +144,12 @@ internal sealed class CodexProcess : ICodexProcess
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
     }
     public void WriteLine(string line) => writer.WriteLine(line);
+    public void CloseInput()
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        try { writer.Dispose(); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+    }
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;

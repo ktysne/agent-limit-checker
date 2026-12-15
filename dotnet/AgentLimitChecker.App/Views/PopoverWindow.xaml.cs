@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using AgentLimitChecker.App.ViewModels;
 using AgentLimitChecker.Core.Providers.Codex;
+using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Shell;
 using AgentLimitChecker.Core.Updates;
 using Brush = System.Windows.Media.Brush;
@@ -23,6 +24,7 @@ public partial class PopoverWindow : Window
     private readonly PopoverViewModel model = new();
     private readonly List<(string Label, TextBox Input)> nameInputs = [];
     private readonly List<(string Id, TextBlock Label, TextBlock Supplement, CheckBox Switch)> codexVisibilityFields = [];
+    private readonly List<(string Label, TextBlock Name, CheckBox Switch)> grokVisibilityFields = [];
     private ShellSnapshot? snapshot;
     private bool updating;
     private IReadOnlyDictionary<string, string> bridgeSupplements = new Dictionary<string, string>();
@@ -64,6 +66,7 @@ public partial class PopoverWindow : Window
             NotifyExpiry.IsChecked = config.NotifyResetCreditsExpiry;
             NtfyStatus.Text = PopoverPresentation.NtfyStatus(config);
             UpdateAccountVisibility(value);
+            UpdateGrokAccountVisibility(value);
             UpdateNames(value);
         }
         finally { updating = false; }
@@ -184,6 +187,51 @@ public partial class PopoverWindow : Window
             System.Windows.Automation.AutomationProperties.SetName(check, name);
             check.IsChecked = !value.Settings.HiddenCodexAccounts.Contains(labels[i]);
         }
+    }
+
+    // 見つからない Grok Build のホームは行を出さない。見つかったホームだけを切り替えられる。
+    private void UpdateGrokAccountVisibility(ShellSnapshot value)
+    {
+        var accounts = value.DiscoveredGrokAccounts;
+        if (!accounts.Select(a => a.Label).SequenceEqual(grokVisibilityFields.Select(field => field.Label)))
+        {
+            grokVisibilityFields.Clear();
+            GrokVisibilityFields.Children.Clear();
+            foreach (var account in accounts)
+            {
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                var name = new TextBlock
+                {
+                    FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 40, 0), TextWrapping = TextWrapping.Wrap
+                };
+                name.SetResourceReference(TextBlock.ForegroundProperty, "Label");
+                var check = new CheckBox
+                {
+                    Style = (Style)Resources["Switch"], HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                    Tag = account.Label
+                };
+                check.Click += OnGrokAccountVisible;
+                row.Children.Add(name);
+                row.Children.Add(check);
+                GrokVisibilityFields.Children.Add(row);
+                grokVisibilityFields.Add((account.Label, name, check));
+            }
+        }
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            var (_, name, check) = grokVisibilityFields[i];
+            var text = GrokHomes.AccountDisplayName(accounts[i].Label);
+            name.Text = text;
+            System.Windows.Automation.AutomationProperties.SetName(check, text);
+            check.IsChecked = !value.Settings.HiddenGrokAccounts.Contains(accounts[i].Label);
+        }
+    }
+
+    private async void OnGrokAccountVisible(object sender, RoutedEventArgs e)
+    {
+        if (!updating && controller is not null && sender is CheckBox { Tag: string label } check)
+            await controller.SetGrokAccountVisible(label, check.IsChecked == true);
     }
 
     private async void OnClaudeVisible(object sender, RoutedEventArgs e)

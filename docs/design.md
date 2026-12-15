@@ -46,15 +46,58 @@ app-server の子プロセスは Windows Job Object に割り当て、所有プ�
 Codex の残高は通貨額ではなくクレジット数として扱い、`unlimited` は残高と区別します。
 リセット権は `rateLimitResetCredits.availableCount` と利用可能な項目の最短 `expiresAt` から表示します。
 
+## Grok Build の利用状況
+
+Grok Build の利用状況は、取得のたびに `grok agent stdio` を起動し、標準入出力の改行区切りの JSON-RPC(ACP)で問い合わせます。
+`initialize`(`protocolVersion: 1`)の応答を受けてから `_x.ai/billing`(パラメーターは空のオブジェクト)を要求し、応答を受けたら標準入力を閉じます。
+セッションは作りません。
+agent からの要求には method not found を返し、通知は読み捨てます。
+`_x.ai/billing` は Grok Build の公開文書に無い内部のメソッドのため、応答を解釈できない場合はエラーとして表示します。
+解釈できないとするのは、必須の `config`(オブジェクト)と `config.creditUsagePercent`(数値)が無いか型が違う場合に限ります。
+`subscription_tier`、`currentPeriod`、`currentPeriod.type`、`currentPeriod.end`、`prepaidBalance`、`prepaidBalance.val` は、型が違えば項目なしとして扱い、エラーにしません。
+`currentPeriod.end` が日時として解釈できない文字列の場合も、リセット時刻なしとして扱います。
+
+実行ファイルは `GROK_PATH`、PATH の `grok.exe`、`%USERPROFILE%\.grok\bin\grok.exe`、WinGet の `%LOCALAPPDATA%\Microsoft\WinGet\Links\grok.exe` の順に探します。
+ホームはユーザーのホーム直下にある `.grok` で始まるディレクトリと `GROK_HOME` を候補にし、`auth.json` がある候補だけを残します。
+正規化した絶対パスで重複を除き、アカウントの識別子は `grok:` に正規化した絶対パスを続けたものです(同じディレクトリ名で場所の違うホームは別の識別子になります。表示名と非表示の設定は、ディレクトリ名で扱います)。
+既定ホームは `GROK_HOME`、未設定なら `~/.grok` です。
+Grok Build のホームが 1 つも見つからない場合は、Grok Build の行を表示しません。
+子プロセスの `GROK_HOME` と作業フォルダーはそのホームに固定し、利用者のプロジェクトのフォルダーを読ませません。
+子プロセスは Codex と同じく Windows Job Object に割り当てます。
+
+Grok Build の access token は 6 時間で失効し、refresh token は使うたびに置き換わります。
+このアプリは token を更新せず、`auth.json` の `expires_at` だけを読みます。
+起動時に最も新しい `expires_at` が期限切れなら、agent が更新を `auth.json` に書くのを最大 15 秒待ってから `_x.ai/billing` を要求します。
+`_x.ai/billing` が上流のエラー(JSON-RPC の -32603)を返した場合は、`auth.json` の書き換えを最大 10 秒待ち、同じプロセスで 1 回だけ再試行します。
+更新の途中で終了させると新しい token を失うため、標準入力を閉じた後は 10 秒待ち、それでも終わらない場合だけ強制終了します。
+-32000(認証が無い)を受けた場合は再試行せず、`grok login` を促します。
+`expires_at` が無いエントリは、期限切れとして扱いません。`expires_at` を持つエントリが 1 つも無い場合も、期限切れとして扱いません。
+待つあいだの `auth.json` の確認は、ファイルを開かずに更新時刻だけを見ます。agent が一時ファイルから置き換える rename を妨げないためです。更新時刻を読めない間は変化なしとして待ちを続け、読めなかった状態から読める状態になれば変化とみなします。起動前に `expires_at` を読む 1 回だけは、削除と書き込みを許す共有モードで中身を読みます。
+`initialize` は 30 秒、`_x.ai/billing` は 1 回あたり 20 秒で打ち切ります。
+同じホームの取得が重なった場合は、新しく起動せずに進行中の取得の結果を共有します。
+
+5 時間枠はありません。
+`config.creditUsagePercent` を 100 で割って使用率とし、`config.currentPeriod.end` をリセット時刻とします。
+`config.currentPeriod.type` が `USAGE_PERIOD_TYPE_MONTHLY` の場合は月次枠、それ以外の場合は週次枠として扱います。
+プラン名は応答の最上位の `subscription_tier` から読みます。
+`config.prepaidBalance.val` は負のセント値で返るため、絶対値を 100 で割った米ドルを、正の場合だけ残高として表示します。
+
 ## 取得周期とトレイ
 
 起動後に利用状況を取得し、設定した周期で再取得します。
 既定の周期は 5 分で、30 秒、1 分、2 分、5 分、10 分から選べます。
 Claude と Codex の取得は UI スレッド外で非同期に行い、画面とトレイの更新は WPF の Dispatcher に渡します。
 取得中に再度更新を要求した場合は、進行中の取得を待ち、新しい取得を重ねて開始しません。
+Grok Build の取得は Claude と Codex の取得と並行して始めますが、期限切れの token の更新待ちで 15 秒以上かかることがあるため、Claude と Codex がそろった時点でそれらの結果を先に反映し、Grok Build の結果は取得が終わってから改めて反映します。
+更新の完了は Grok Build の取得の完了までを含みます。そのため、取得が終わるまでの間に起きる周期の再取得、「今すぐ更新」、Claude と Codex の表示切り替えによる再取得も、Grok Build の完了を待ちます。
 
 トレイアイコンは利用率を円形のメーターで示し、Codex の複数アカウントでは 5 時間枠の使用率が最も高いアカウントを選びます。
 ツールチップとメニューにはサービスの利用率とエラー状態を表示します。
+Grok Build は 5 時間枠が無いため、アイコンの円には含めず、ツールチップとメニューにだけ Codex の後ろに行を出します。
+使用率は週次枠、無ければ月次枠のものを使い、メニューの見出しは「Grok Build 週:」または「Grok Build 月:」です。
+取得に失敗した結果(データが無い場合を含む)の見出しは枠を特定できないため、「週」「月」を付けず「Grok Build:」の形にします。
+Grok Build の表示名は、ホームが `.grok` なら「Grok Build」、それ以外は先頭の `.` を除いたホーム名を括弧で添えます。
+メニューに `grok login` の項目はありません。
 Claude の認証エラーが続く場合は、ポップオーバー表示時にログインを促します。
 
 ## ポップオーバー
@@ -69,18 +112,24 @@ Claude の認証エラーが続く場合は、ポップオーバー表示時に�
 通常の文字には `Segoe UI`、`Yu Gothic UI`、`Meiryo` を使います。
 アイコンボタンの `⚙` は既定のフォント代替で大きな Emoji に変わるため、`Segoe UI Symbol` を個別に指定します。
 
+Grok Build のアカウントは Codex の後ろにカードで表示します。
+週次枠は Codex と同じ週次のメーターとペースを、月次枠は「月間」のメーターをペースなしで表示し、残高があれば「クレジット残高」に出します。
+ログインはターミナルの `grok login` で行うため、カードにログインのボタンはなく、ログイン切れはエラーの案内で伝えます。
+
 ## 設定
 
 設定ファイルは `%APPDATA%\agent-limit-checker\settings.json` です。
 3.x と同じ JSON を読み、未知のプロパティを保持して部分更新します。
 ntfy と Codex 表示名も部分更新し、ほかの保存済みキーを消しません。
-設定の「表示するアカウント」で、Claude Code と探索で見つかった Codex ホームの表示を切り替えられます。
+設定の「表示するアカウント」で、Claude Code と探索で見つかった Codex ホーム、Grok Build ホームの表示を切り替えられます。
+Grok Build のホームが 1 つも見つからない場合は、この一覧にも Grok Build の行を出しません。
 設定パネルは、claude-codex-bridge がユーザーホームの `.claude/gpt-agents/` に置く `impl-hard`、`impl-standard`、`impl-light`、`codex-subagent`、`codex-review` の定義から `codex_home`、`codex_enabled`、`codex_model` を読み、該当する Codex ホームの行に用途を補足します。
 そのホームを使う用途の定義がすべて `codex_enabled: false` または `codex_model` 未設定の場合は「(定義で無効)」を付けます。
 この補足は判断材料として表示し、アカウントの表示設定は自動で切り替えません。
 `showClaude` は Claude Code を表示するかを示し、既定値は `true` です。
 `hiddenCodexAccounts` には非表示にした Codex ホームのディレクトリ名を保存し、新たに見つかったホームは既定で表示します。
 非表示のホームが見つからなくなった場合も、設定から再び表示できます。
+`hiddenGrokAccounts` には非表示にした Grok Build ホームのディレクトリ名を保存し、新たに見つかったホームは既定で表示します。
 非表示にしたアカウントの利用状況は取得せず、ntfy 通知の対象からも外します。
 「Codex 表示名」では、表示中の Codex アカウントの名前を編集できます。
 書き込みは同じフォルダーに一時ファイルを作成してから置き換えます。
@@ -118,5 +167,6 @@ zip は相対パスを含まないファイル名だけを許し、重複名、�
 通知先には Topic URL と任意の Access token を設定します。
 送信時は Topic URL へ HTTP POST し、Access token があれば Bearer 認証を付けます。
 通知対象は 5 時間枠のリセット、週次枠のリセット、Codex リセット権の期限です。
+Grok Build は週次枠のリセットが対象で、月次枠は通知しません。
 リセット権は最も早い期限の 5 時間前に通知し、その時点を過ぎて期限前であればすぐに通知します。
 通知は設定で個別に有効化でき、同じリセットまたは期限を重複して送りません。

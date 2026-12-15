@@ -88,6 +88,8 @@ public static class PopoverPresentation
         "claude_refresh_token_missing" => "refresh token がありません。🔑 ボタンから再ログインすると自動で復帰します。",
         "codex_cli_missing" => "PowerShell で `npm i -g @openai/codex` を実行してください。",
         "codex_home_missing" => "🔑 ボタンで codex login を実行すると ~/.codex が作成され、完了すると自動で復帰します。",
+        "grok_unauthorized" => "ログインすると次の更新で自動で復帰します。",
+        "grok_cli_missing" => "Grok Build CLI が見つかりません。PATH に追加するか GROK_PATH に実行ファイルパスを設定してください。",
         _ => ""
     };
 }
