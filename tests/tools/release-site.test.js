@@ -353,3 +353,9 @@ test('同梱の中間 CA は、Node が信頼する GlobalSign Root R46 が署�
   assert.ok(intermediate.checkIssued(root));
   assert.ok(intermediate.verify(root.publicKey));
 });
+
+test('設定が ca 以外の secureOptions を指定しても、その値を残して中間 CA を足す', async () => {
+  const options = await accessOptionsOfUpload({ secure: true, secureOptions: { minVersion: 'TLSv1.2' } });
+  assert.equal(options.secureOptions.minVersion, 'TLSv1.2');
+  assert.ok(options.secureOptions.ca.includes(fs.readFileSync(FTPS_INTERMEDIATE_CA, 'utf8')));
+});
