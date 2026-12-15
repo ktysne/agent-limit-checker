@@ -13,7 +13,7 @@ public sealed record CloudCreditBalance(double Limit, double Used, double Remain
 
 public sealed record UsageSnapshot(RateLimit? FiveHour, RateLimit? Weekly,
     IReadOnlyList<WeeklyScopedLimit> WeeklyScoped, CreditBalance? Credits,
-    ResetCreditBalance? ResetCredits, string? Plan, CloudCreditBalance? CloudCredit = null);
+    ResetCreditBalance? ResetCredits, string? Plan, CloudCreditBalance? CloudCredit = null, RateLimit? Monthly = null);
 
 public class ProviderException(string code, string message, bool restartable = false) : Exception(message)
 {

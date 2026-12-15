@@ -46,6 +46,37 @@ app-server の子プロセスは Windows Job Object に割り当て、所有プ�
 Codex の残高は通貨額ではなくクレジット数として扱い、`unlimited` は残高と区別します。
 リセット権は `rateLimitResetCredits.availableCount` と利用可能な項目の最短 `expiresAt` から表示します。
 
+## Grok Build の利用状況
+
+Grok Build の利用状況は、取得のたびに `grok agent stdio` を起動し、標準入出力の改行区切りの JSON-RPC(ACP)で問い合わせます。
+`initialize`(`protocolVersion: 1`)の応答を受けてから `_x.ai/billing`(パラメーターは空のオブジェクト)を要求し、応答を受けたら標準入力を閉じます。
+セッションは作りません。
+agent からの要求には method not found を返し、通知は読み捨てます。
+`_x.ai/billing` は Grok Build の公開文書に無い内部のメソッドのため、応答を解釈できない場合はエラーとして表示します。
+
+実行ファイルは `GROK_PATH`、PATH の `grok.exe`、`%USERPROFILE%\.grok\bin\grok.exe`、WinGet の `%LOCALAPPDATA%\Microsoft\WinGet\Links\grok.exe` の順に探します。
+ホームはユーザーのホーム直下にある `.grok` で始まるディレクトリと `GROK_HOME` を候補にし、`auth.json` がある候補だけを残します。
+正規化した絶対パスで重複を除き、既定ホームは `GROK_HOME`、未設定なら `~/.grok` です。
+Grok Build のホームが 1 つも見つからない場合は、Grok Build の行を表示しません。
+子プロセスの `GROK_HOME` と作業フォルダーはそのホームに固定し、利用者のプロジェクトのフォルダーを読ませません。
+子プロセスは Codex と同じく Windows Job Object に割り当てます。
+
+Grok Build の access token は 6 時間で失効し、refresh token は使うたびに置き換わります。
+このアプリは token を更新せず、`auth.json` の `expires_at` だけを読みます。
+起動時に期限が切れていれば、agent が更新を `auth.json` に書くのを最大 15 秒待ってから `_x.ai/billing` を要求します。
+`_x.ai/billing` が上流のエラー(JSON-RPC の -32603)を返した場合は、`auth.json` の書き換えを最大 10 秒待ち、同じプロセスで 1 回だけ再試行します。
+更新の途中で終了させると新しい token を失うため、標準入力を閉じた後は 10 秒待ち、それでも終わらない場合だけ強制終了します。
+-32000(認証が無い)を受けた場合は再試行せず、`grok login` を促します。
+`expires_at` が無いエントリは、期限切れとして扱いません。
+`initialize` は 30 秒、`_x.ai/billing` は 1 回あたり 20 秒で打ち切ります。
+同じホームの取得が重なった場合は、新しく起動せずに進行中の取得の結果を共有します。
+
+5 時間枠はありません。
+`config.creditUsagePercent` を 100 で割って使用率とし、`config.currentPeriod.end` をリセット時刻とします。
+`config.currentPeriod.type` が `USAGE_PERIOD_TYPE_MONTHLY` の場合は月次枠、それ以外の場合は週次枠として扱います。
+プラン名は応答の最上位の `subscription_tier` から読みます。
+`config.prepaidBalance.val` は負のセント値で返るため、絶対値を 100 で割った米ドルを、正の場合だけ残高として表示します。
+
 ## 取得周期とトレイ
 
 起動後に利用状況を取得し、設定した周期で再取得します。

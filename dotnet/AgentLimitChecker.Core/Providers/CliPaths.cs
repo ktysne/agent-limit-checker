@@ -61,6 +61,17 @@ public static class CliPaths
             [Path.Combine(Get(env, "APPDATA") ?? "", "npm")]);
     }
 
+    public static string? ResolveGrokExecutable(IReadOnlyDictionary<string, string>? env = null)
+    {
+        env ??= CurrentEnvironment();
+        var configured = Get(env, "GROK_PATH");
+        if (Exists(configured)) return configured;
+        var extraDirs = new List<string>();
+        if (Get(env, "USERPROFILE") is { Length: > 0 } profile) extraDirs.Add(Path.Combine(profile, ".grok", "bin"));
+        if (Get(env, "LOCALAPPDATA") is { Length: > 0 } localAppData) extraDirs.Add(Path.Combine(localAppData, "Microsoft", "WinGet", "Links"));
+        return ResolveExecutableFromPath(["grok.exe"], env, extraDirs);
+    }
+
     internal static bool IsChatgptExtensionBin(string dir)
     {
         var normalized = dir.Replace('\\', '/').ToLowerInvariant();
