@@ -120,6 +120,8 @@ Node は中間 CA を自分では取得しないので、`tools/release-site.js`
 | `CLAUDE_PATH` | Claude CLI の実行ファイルを指定します。 |
 | `CODEX_PATH` | Codex CLI の実行ファイルを指定します。 |
 | `CODEX_HOME` | Codex の既定ホームを指定し、ホーム探索にも追加します。 |
+| `GROK_PATH` | Grok Build CLI の実行ファイルを指定します。 |
+| `GROK_HOME` | Grok Build の既定ホームを指定し、ホーム探索にも追加します。 |
 | `CLAUDE_CONFIG_DIR` | Claude の `.credentials.json` がある設定フォルダーを指定します。 |
 | `CLAUDE_OAUTH_TOKEN_ENDPOINT` | Claude OAuth の更新先を開発用に上書きします。 |
 | `CLAUDE_OAUTH_CLIENT_ID` | Claude OAuth のクライアント ID を開発用に上書きします。 |
