@@ -77,7 +77,7 @@ npm test                                                                  # 発�
 ```
 
 - アプリ本体の検証は `dotnet test` で行う。`npm test` はアプリ本体を検証しない。
-- 実際の Claude と Codex の API、FTP、GitHub の Release に接続するテストは置かない。偽物に差し替えて確かめる。
+- 実際の Claude、Codex、Grok Build の API、FTP、GitHub の Release に接続するテストは置かない。偽物に差し替えて確かめる。
 
 ---
 

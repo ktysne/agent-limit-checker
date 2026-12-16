@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Limit Checker | 利用量を確認</title>
-  <meta name="description" content="Agent Limit Checker は Claude Code と Codex の利用量をシステムトレイに表示する Windows アプリです。">
+  <meta name="description" content="Agent Limit Checker は Claude Code、Codex、Grok Build の利用量をシステムトレイに表示する Windows アプリです。">
   <link rel="icon" type="image/png" href="assets/app-icon-256.png">
   <style>
     :root {
@@ -125,8 +125,8 @@
       <div class="hero-top">
         <div class="hero-copy">
           <img class="icon hero-icon" src="assets/app-icon-256.png" alt="" width="88" height="88" fetchpriority="high">
-          <h1>Claude Code と Codex の使用率を、<br>トレイで確認。</h1>
-          <p class="sub">Agent Limit Checker は Windows のシステムトレイに常駐し、Claude Code と Codex の利用量をまとめて表示します。</p>
+          <h1>Claude Code、Codex、Grok Build の使用率を、<br>トレイで確認。</h1>
+          <p class="sub">Agent Limit Checker は Windows のシステムトレイに常駐し、Claude Code、Codex、Grok Build の利用量をまとめて表示します。</p>
           <p class="summary">5時間枠と週次枠の使用率、リセットまでの時間、利用可能なクレジットをひと目で確認できます。複数の Codex ホームも個別に表示します。</p>
           <div class="actions">
             <a class="btn primary" href="{{DOWNLOAD_URL}}">Agent Limit Checker をダウンロード <small>v{{VERSION}}</small></a>
@@ -154,7 +154,7 @@
       <div class="cards">
         <div class="card" id="feat-usage">
           <h3><span class="mark"></span>使用率とリセット時刻</h3>
-          <p>Claude と Codex の 5時間枠、週次枠の使用率とリセットまでの時間を表示します。</p>
+          <p>Claude と Codex の 5時間枠、週次枠の使用率とリセットまでの時間を表示します。Grok Build は週次枠(プランによっては月次枠)の使用率を表示します。</p>
         </div>
         <div class="card" id="feat-accounts">
           <h3><span class="mark teal"></span>Codex の複数ホーム</h3>
@@ -177,9 +177,9 @@
       <h2>使い方</h2>
       <p class="lead">CLI のログイン情報を使って利用量を取得し、システムトレイに表示します。</p>
       <ol class="steps">
-        <li><b>Claude Code と Codex にログインする</b><p>利用する CLI でログインしてください。アプリからログイン用のターミナルを開くこともできます。</p></li>
+        <li><b>CLI にログインする</b><p>Claude Code、Codex、Grok Build のうち、利用する CLI でログインしてください。Claude Code と Codex は、アプリからログイン用のターミナルを開くこともできます。</p></li>
         <li><b>トレイから使用状況を見る</b><p>トレイアイコンをクリックすると、サービスごとの使用率、リセット時刻、クレジットが表示されます。</p></li>
-        <li><b>必要に応じて設定する</b><p>更新間隔、自動起動、通知、Codex アカウントの表示名を設定パネルで変更できます。</p></li>
+        <li><b>必要に応じて設定する</b><p>更新間隔、自動起動、通知、表示するアカウント、Codex アカウントの表示名を設定パネルで変更できます。</p></li>
       </ol>
     </div>
   </section>
@@ -202,7 +202,7 @@
           <ul>
             <li>Windows 10 / 11（x64）</li>
             <li>.NET ランタイムのインストールは不要です。</li>
-            <li>Claude Code または Codex の CLI とログイン情報が必要です。</li>
+            <li>Claude Code、Codex、Grok Build のいずれかの CLI とログイン情報が必要です。</li>
           </ul>
           <h3>3.x（Electron 版）からの移行</h3>
           <p>3.x には自動アップデートがありません。4.0.0 を一度ダウンロードして入れ直してください。設定とログはそのまま引き継がれます。</p>
