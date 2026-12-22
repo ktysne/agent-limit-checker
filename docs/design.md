@@ -54,6 +54,9 @@ Grok Build の利用状況は、取得のたびに `grok agent stdio` を起動�
 agent からの要求には method not found を返し、通知は読み捨てます。
 `_x.ai/billing` は Grok Build の公開文書に無い内部のメソッドのため、応答を解釈できない場合はエラーとして表示します。
 解釈できないとするのは、必須の `config`(オブジェクト)と `config.creditUsagePercent`(数値)が無いか型が違う場合に限ります。
+ただし `creditUsagePercent` が無いか null で、`currentPeriod`(オブジェクト)がある場合は、使用率 0% として扱います。
+Grok Build のサーバーの応答は proto3 の JSON で値が 0 の項目を省き、CLI も無い項目を書き出さないため、枠がリセットされてから使うまでの間は `creditUsagePercent` が届きません。
+型の違う `currentPeriod` は、この判定でも無いものとして扱います。
 `subscription_tier`、`currentPeriod`、`currentPeriod.type`、`currentPeriod.end`、`prepaidBalance`、`prepaidBalance.val` は、型が違えば項目なしとして扱い、エラーにしません。
 `currentPeriod.end` が日時として解釈できない文字列の場合も、リセット時刻なしとして扱います。
 
