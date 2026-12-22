@@ -12,13 +12,20 @@ internal static class GrokUsageParser
     {
         if (result.ValueKind != JsonValueKind.Object) throw Fail("応答がオブジェクトではありません");
         var config = Required(result, "config", JsonValueKind.Object);
-        var percent = Required(config, "creditUsagePercent", JsonValueKind.Number);
         var period = Child(config, "currentPeriod", JsonValueKind.Object);
+        var percent = ParsePercent(config, period != null);
         double? resetsAt = period is { } p ? ParseEnd(p) : null;
-        var limit = new RateLimit(percent.GetDouble() / 100, resetsAt);
+        var limit = new RateLimit(percent / 100, resetsAt);
         var monthly = period is { } q && Child(q, "type", JsonValueKind.String)?.GetString() == MonthlyPeriod;
         return new UsageSnapshot(null, monthly ? null : limit, [], ParseCredits(config), null,
             Child(result, "subscription_tier", JsonValueKind.String)?.GetString(), null, monthly ? limit : null);
+    }
+
+    // proto3 の JSON は値が 0 の項目を省くため、期間があって使用率が無い応答は未使用(0%)を表す。
+    private static double ParsePercent(JsonElement config, bool hasPeriod)
+    {
+        var omitted = !config.TryGetProperty("creditUsagePercent", out var value) || value.ValueKind == JsonValueKind.Null;
+        return omitted && hasPeriod ? 0 : Required(config, "creditUsagePercent", JsonValueKind.Number).GetDouble();
     }
 
     private static double? ParseEnd(JsonElement period)

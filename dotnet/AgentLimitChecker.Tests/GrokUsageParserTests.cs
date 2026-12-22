@@ -26,6 +26,26 @@ public sealed class GrokUsageParserTests
         Assert.Empty(snapshot.WeeklyScoped);
     }
 
+    [Fact]
+    public void RealResponseRightAfterResetOmitsPercentAndMapsToZeroUsage()
+    {
+        var snapshot = GrokUsageParser.Parse(Json(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "TestData", "Grok", "billing-weekly-unused.json"))));
+        // 1 週間後の同時刻なので、WeeklyEnd に 7 日分のミリ秒を足した値。
+        Assert.Equal(new RateLimit(0, 1798530829647), snapshot.Weekly);
+        Assert.Null(snapshot.Monthly);
+        Assert.Equal("SuperGrok Lite", snapshot.Plan);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"creditUsagePercent\":null,")]
+    public void OmittedPercentWithMonthlyPeriodIsZeroMonthlyUsage(string percentField)
+    {
+        var snapshot = Parse(Billing($"{{{percentField}\"currentPeriod\":{{\"type\":\"USAGE_PERIOD_TYPE_MONTHLY\",\"end\":\"2026-12-22T07:53:49.647+00:00\"}}}}"));
+        Assert.Equal(new RateLimit(0, WeeklyEnd), snapshot.Monthly);
+        Assert.Null(snapshot.Weekly);
+    }
+
     [Theory]
     [InlineData("0", 0.0)]
     [InlineData("1", 0.01)]
@@ -124,7 +144,9 @@ public sealed class GrokUsageParserTests
     [InlineData("{\"config\":{}}")]
     [InlineData("{\"config\":{\"creditUsagePercent\":null}}")]
     [InlineData("{\"config\":{\"creditUsagePercent\":\"1\"}}")]
-    public void MissingConfigOrUsagePercentOrWronglyTypedOnesAreParseErrors(string text)
+    [InlineData("{\"config\":{\"creditUsagePercent\":\"1\",\"currentPeriod\":{}}}")]
+    [InlineData("{\"config\":{\"currentPeriod\":\"x\"}}")]
+    public void MissingConfigOrWronglyTypedPercentOrNeitherPercentNorPeriodIsAParseError(string text)
     {
         var error = Assert.Throws<ProviderException>(() => Parse(text));
         Assert.Equal("grok_parse_error", error.Code);
