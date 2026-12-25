@@ -62,26 +62,6 @@ public sealed class LoginCommandTests
     }
 
     [Fact]
-    public void SilentCommandContainsOnlyInvocation()
-    {
-        var command = LoginCommand.BuildSilentPsCommand("claude", ["auth", "login"]);
-        Assert.Equal("& 'claude' 'auth' 'login'", command);
-        Assert.DoesNotContain("Read-Host", command);
-        Assert.DoesNotContain("LASTEXITCODE", command);
-    }
-
-    [Fact]
-    public void SilentCommandQuotesSpacedPathWithoutDoubleQuotes()
-    {
-        var command = LoginCommand.BuildSilentPsCommand("C:/path with spaces/claude.exe", ["auth", "login"]);
-        Assert.Equal("& 'C:/path with spaces/claude.exe' 'auth' 'login'", command);
-        Assert.DoesNotContain('"', command);
-    }
-
-    [Fact]
-    public void SilentCommandDoublesQuotesInPath() => Assert.Equal("& 'C:/o''brien/codex.exe' 'login'", LoginCommand.BuildSilentPsCommand("C:/o'brien/codex.exe", ["login"]));
-
-    [Fact]
     public void ClaudeUsesAuthLoginAndCodexUsesLogin()
     {
         Assert.Equal(new[] { "auth", "login" }, LoginCommand.ArgsFor("claude"));

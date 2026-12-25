@@ -9,7 +9,7 @@ using AgentLimitChecker.Core.Shell;
 
 namespace AgentLimitChecker.Tests;
 
-public sealed class ShellControllerTests
+public sealed partial class ShellControllerTests
 {
     private static UsageSnapshot Usage(double utilization = .5) => new(new(utilization, 2000000), null, [], null, null, "Pro");
     private static UsageSnapshot GrokUsage(double utilization) => new(null, new(utilization, 2000000), [], null, null, "SuperGrok");
@@ -60,7 +60,7 @@ public sealed class ShellControllerTests
     }
 
     [Fact]
-    public async Task HiddenClaudeIsNotFetchedOrReauthenticatedAndCodexResultsAreApplied()
+    public async Task HiddenClaudeIsNotFetchedAndCodexResultsAreApplied()
     {
         using var h = new Harness();
         h.Settings.Save(new JsonObject { ["showClaude"] = false });
@@ -80,33 +80,6 @@ public sealed class ShellControllerTests
         Assert.True(Assert.Single(h.Controller.Snapshot.CodexAccounts).Result.Ok);
         Assert.Null(Assert.Single(h.Notifications).Claude);
         Assert.Empty(h.Launcher.Starts);
-    }
-
-    [Fact]
-    public async Task HidingClaudeClearsPendingReauthenticationEvenIfAnInFlightFetchFails()
-    {
-        using var h = new Harness();
-        h.ClaudeFetch = () => throw new ProviderException("claude_unauthorized", "expired");
-        await h.Controller.RefreshNowAsync();
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-        h.ClaudeFetch = () =>
-        {
-            started.SetResult();
-            return pending.Task;
-        };
-        var refresh = h.Controller.RefreshNowAsync();
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        await h.Controller.SetClaudeVisible(false);
-        await h.Controller.OnDetailsOpenedAsync();
-        pending.SetException(new ProviderException("claude_unauthorized", "expired"));
-        await refresh;
-        await h.Controller.OnDetailsOpenedAsync();
-
-        Assert.Empty(h.Launcher.Starts);
-        Assert.Null(h.Controller.Snapshot.Claude);
-        Assert.Null(h.Notifications[^1].Claude);
     }
 
     [Fact]
@@ -173,10 +146,8 @@ public sealed class ShellControllerTests
         Assert.False(await h.Controller.OpenLoginAsync("codex", h.Other.Id));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task VisibilitySwitchDuringFetchDiscardsOldResultAndAppliesFollowUp(bool isClaude)
+    [Fact]
+    public async Task CodexVisibilitySwitchDuringFetchDiscardsOldResultAndAppliesFollowUp()
     {
         using var h = new Harness();
         await h.Controller.RefreshNowAsync();
@@ -185,33 +156,25 @@ public sealed class ShellControllerTests
         var followUpStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var followUp = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
-        Task<UsageSnapshot> Fetch()
+        h.CodexFetch = _ =>
         {
             if (Interlocked.Increment(ref calls) == 1) { started.SetResult(); return pending.Task; }
             followUpStarted.TrySetResult();
             return followUp.Task;
-        }
-        if (isClaude) h.ClaudeFetch = Fetch;
-        else h.CodexFetch = _ => Fetch();
+        };
         var refresh = h.Controller.RefreshNowAsync();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if (isClaude) await h.Controller.SetClaudeVisible(false);
-        else await h.Controller.SetCodexAccountVisible(h.Default.Label, false);
-        var show = isClaude ? h.Controller.SetClaudeVisible(true) : h.Controller.SetCodexAccountVisible(h.Default.Label, true);
+        await h.Controller.SetCodexAccountVisible(h.Default.Label, false);
+        var show = h.Controller.SetCodexAccountVisible(h.Default.Label, true);
         pending.SetResult(Usage(.2));
         await refresh;
         await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        if (isClaude) Assert.Null(h.Controller.Snapshot.Claude);
-        else
-        {
-            Assert.Empty(h.Controller.Snapshot.CodexAccounts);
-            Assert.Equal(2, h.StoppedHomes.Count(home => home == h.Default.Home));
-        }
+        Assert.Empty(h.Controller.Snapshot.CodexAccounts);
+        Assert.Equal(2, h.StoppedHomes.Count(home => home == h.Default.Home));
         followUp.SetResult(Usage(.8));
         await show.WaitAsync(TimeSpan.FromSeconds(5));
-        var result = isClaude ? h.Controller.Snapshot.Claude : Assert.Single(h.Controller.Snapshot.CodexAccounts).Result;
-        Assert.Equal(.8, result?.Data?.FiveHour?.Utilization);
+        Assert.Equal(.8, Assert.Single(h.Controller.Snapshot.CodexAccounts).Result.Data?.FiveHour?.Utilization);
     }
 
     [Fact]
@@ -240,15 +203,12 @@ public sealed class ShellControllerTests
         Assert.Equal(h.Default.Home, Assert.Single(h.StoppedHomes));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ShowingAnAccountDuringFetchFetchesItsUsageAfterwards(bool showClaude)
+    [Fact]
+    public async Task ShowingACodexAccountDuringFetchFetchesItsUsageAfterwards()
     {
         using var h = new Harness();
         h.Homes = [h.Default, h.Other];
-        if (showClaude) await h.Controller.SetClaudeVisible(false);
-        else h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Other.Label) });
+        h.Settings.Save(new JsonObject { ["hiddenCodexAccounts"] = new JsonArray(h.Other.Label) });
         await h.Controller.RefreshNowAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -258,21 +218,16 @@ public sealed class ShellControllerTests
             started.TrySetResult();
             return pending.Task;
         };
-        h.ClaudeFetch = () => Task.FromResult(Usage(.7));
         var refresh = h.Controller.RefreshNowAsync();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var show = showClaude
-            ? h.Controller.SetClaudeVisible(true)
-            : h.Controller.SetCodexAccountVisible(h.Other.Label, true);
+        var show = h.Controller.SetCodexAccountVisible(h.Other.Label, true);
         Assert.False(show.IsCompleted);
         pending.SetResult(Usage());
         await refresh;
         await show.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var snapshot = h.Controller.Snapshot;
-        var result = showClaude ? snapshot.Claude : snapshot.CodexAccounts.Single(a => a.Account == h.Other).Result;
-        Assert.Equal(showClaude ? .7 : .8, result?.Data?.FiveHour?.Utilization);
+        Assert.Equal(.8, h.Controller.Snapshot.CodexAccounts.Single(a => a.Account == h.Other).Result.Data?.FiveHour?.Utilization);
     }
 
     [Fact]
@@ -323,7 +278,7 @@ public sealed class ShellControllerTests
         var duplicate = h.Controller.RefreshNowAsync();
         Assert.False(duplicate.IsCompleted);
         Assert.Equal(3, count);
-        claude.SetException(new ClaudeProviderException("claude_rate_limited", "rate limited", retryAfter: 42));
+        claude.SetException(new ProviderException("claude_cli_error", "failed"));
         first.SetException(new ProviderException("codex_timeout", "timeout"));
         second.SetResult(Usage(.9));
         await duplicate;
@@ -331,7 +286,7 @@ public sealed class ShellControllerTests
         await refresh;
         var snapshot = h.Controller.Snapshot;
         Assert.False(snapshot.IsPolling);
-        Assert.Equal(42d, snapshot.Claude!.Error!.RetryAfter);
+        Assert.Equal("claude_cli_error", snapshot.Claude!.Error!.Code);
         Assert.False(snapshot.CodexAccounts[0].Result.Ok);
         Assert.True(snapshot.CodexAccounts[1].Result.Ok);
         Assert.Equal(h.Runtime.NowMilliseconds, snapshot.FetchedAt);
@@ -392,18 +347,21 @@ public sealed class ShellControllerTests
     public async Task NotificationUpdatesFollowFetchIntervalRenameAndNtfySettings()
     {
         using var h = new Harness();
-        await h.Controller.RefreshNowAsync();
-        Assert.True(h.Notifications[0].Claude!.IsAvailable);
-        Assert.Equal("claude", h.Notifications[0].Claude!.ServiceId);
+        await h.Controller.StartAsync();
+        Assert.Null(h.Notifications[0].Claude);
         Assert.Equal(h.Default.Id, h.Notifications[0].CodexAccounts[0].ServiceId);
+        await h.Controller.RefreshNowAsync();
+        Assert.True(h.Notifications[^1].Claude!.IsAvailable);
+        Assert.Equal("claude", h.Notifications[^1].Claude!.ServiceId);
+        h.Notifications.Clear();
         h.Controller.SetNtfySettings(new JsonObject { ["notifyFiveHour"] = true, ["topicUrl"] = "https://ntfy.sh/test", ["unexpected"] = true });
         Assert.True(h.Settings.Load().Ntfy.NotifyFiveHour);
         Assert.False(h.Settings.Load().AdditionalProperties.ContainsKey("unexpected"));
-        Assert.Equal(2, h.Notifications.Count);
+        Assert.Single(h.Notifications);
         h.Controller.SetAutoLaunch(true);
         Assert.True(h.Controller.Snapshot.AutoLaunchEnabled);
         Assert.True(h.Settings.Load().AutoLaunch);
-        Assert.Equal(2, h.Notifications.Count);
+        Assert.Single(h.Notifications);
     }
 
     [Fact]
@@ -451,29 +409,6 @@ public sealed class ShellControllerTests
         Assert.Equal(new[] { "fetched", "details" }, order);
         Assert.Empty(h.Controller.Snapshot.LoginInProgress.Codex);
         Assert.Single(h.Notifications);
-    }
-
-    [Fact]
-    public async Task LoginCompletedDuringRefreshFetchesAgainAfterTheStaleRefreshAndThenRequestsDetails()
-    {
-        using var h = new Harness();
-        await h.Controller.OpenLoginAsync("claude");
-        var timer = Assert.Single(h.Runtime.Timers);
-        var stale = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fetches = 0;
-        h.ClaudeFetch = () => Interlocked.Increment(ref fetches) == 1 ? stale.Task : Task.FromResult(Usage(.2));
-        var order = new List<string>();
-        h.Controller.ShowDetailsRequested += () => order.Add($"details:{Volatile.Read(ref fetches)}");
-        var running = h.Controller.RefreshNowAsync();
-        h.Runtime.Signature = "changed";
-        var tick = timer.FireAsync();
-        Assert.False(tick.IsCompleted);
-        stale.SetException(new ProviderException("claude_unauthorized", "stale"));
-        await running;
-        await tick;
-        Assert.Equal(2, fetches);
-        Assert.Equal(["details:2"], order);
-        Assert.True(h.Controller.Snapshot.Claude!.Ok);
     }
 
     [Fact]
@@ -551,61 +486,6 @@ public sealed class ShellControllerTests
         Assert.Single(h.Runtime.Timers);
     }
 
-    [Theory]
-    [InlineData("claude_unauthorized", true)]
-    [InlineData("claude_credentials_missing", true)]
-    [InlineData("claude_rate_limited", false)]
-    [InlineData("claude_refresh_expired", false)]
-    [InlineData("codex_rpc_error", false)]
-    public void ReauthPendingMatchesOnlyElectronAuthCodes(string code, bool pending) => Assert.Equal(pending, ShellController.IsClaudeAuthError(code));
-
-    [Theory]
-    [InlineData(true, false, 600001, 0, true)]
-    [InlineData(true, false, 600000, 0, false)]
-    [InlineData(true, true, 600001, 0, false)]
-    [InlineData(false, false, 600001, 0, false)]
-    [InlineData(true, false, 1200000, 600001, false)]
-    public void ReauthRequiresPendingNoWatcherAndStrictCooldown(bool pending, bool watcher, long now, long last, bool expected) =>
-        Assert.Equal(expected, ShellController.CanStartReauth(pending, watcher, now, last));
-
-    [Fact]
-    public async Task PollingOnlyRecordsReauthAndOpeningDetailsStartsSilentLoginWithCooldown()
-    {
-        using var h = new Harness();
-        h.ClaudeFetch = () => throw new ProviderException("claude_unauthorized", "expired");
-        await h.Controller.RefreshNowAsync();
-        Assert.Empty(h.Launcher.Starts);
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.True(Assert.Single(h.Launcher.Starts).Silent);
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.Single(h.Launcher.Starts);
-        h.Runtime.NowMilliseconds += 300000;
-        await h.Runtime.Timers[^1].FireAsync();
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.Single(h.Launcher.Starts);
-        h.Runtime.NowMilliseconds += 300001;
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.Equal(2, h.Launcher.Starts.Count);
-    }
-
-    [Fact]
-    public async Task SuccessfulPollClearsPendingReauthAndMissingCliStillConsumesCooldown()
-    {
-        using var h = new Harness();
-        h.ClaudeFetch = () => throw new ProviderException("claude_credentials_missing", "missing");
-        await h.Controller.RefreshNowAsync();
-        h.Launcher.Success = false;
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.False(h.Controller.Snapshot.LoginInProgress.Claude);
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.Single(h.Launcher.Starts);
-        h.ClaudeFetch = () => Task.FromResult(Usage());
-        await h.Controller.RefreshNowAsync();
-        h.Runtime.NowMilliseconds += 600001;
-        await h.Controller.OnDetailsOpenedAsync();
-        Assert.Single(h.Launcher.Starts);
-    }
-
     [Fact]
     public async Task QuitCancelsTimersStopsProvidersAndIgnoresInFlightFetch()
     {
@@ -614,6 +494,7 @@ public sealed class ShellControllerTests
         await h.Controller.OpenLoginAsync("claude");
         var read = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         h.ClaudeFetch = () => read.Task;
+        h.CodexFetch = _ => read.Task;
         var refresh = h.Controller.RefreshNowAsync();
         h.Controller.Dispose();
         h.Controller.Dispose();
@@ -660,18 +541,18 @@ public sealed class ShellControllerTests
     {
         using var h = new Harness();
 
-        await h.Controller.RefreshNowAsync();
+        await h.Controller.StartAsync();
 
         var snapshot = h.Controller.Snapshot;
         Assert.Empty(snapshot.GrokAccounts);
         Assert.Empty(snapshot.DiscoveredGrokAccounts);
         Assert.DoesNotContain("Grok", TrayPresentation.Tooltip(snapshot));
-        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.Contains("Grok", StringComparison.Ordinal));
+        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.StartsWith("Grok", StringComparison.Ordinal));
         Assert.Empty(Assert.Single(h.Notifications).GrokAccounts);
     }
 
     [Fact]
-    public async Task SlowGrokDoesNotDelayClaudeAndCodexAndIsNotFetchedTwice()
+    public async Task SlowGrokDoesNotDelayCodexAndIsNotFetchedTwice()
     {
         using var h = new Harness();
         h.GrokHomes = [GrokHome(".grok")];
@@ -688,7 +569,6 @@ public sealed class ShellControllerTests
         var refresh = h.Controller.RefreshNowAsync();
         var first = await shown.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.True(first.Claude?.Ok);
         Assert.True(Assert.Single(first.CodexAccounts).Result.Ok);
         Assert.Empty(first.GrokAccounts);
         Assert.Equal(h.GrokHomes, first.DiscoveredGrokAccounts);
@@ -774,7 +654,7 @@ public sealed class ShellControllerTests
         Assert.Contains("Grok Build: login required", TrayPresentation.Tooltip(h.Controller.Snapshot));
     }
 
-    private sealed class Harness : IDisposable
+    internal sealed class Harness : IDisposable
     {
         private readonly ProviderTestDirectory directory = new();
         public SettingsStore Settings { get; }
@@ -795,7 +675,7 @@ public sealed class ShellControllerTests
         public int ClaudeShutdowns { get; private set; }
         public int NotificationDisposals { get; private set; }
 
-        public Harness()
+        public Harness(Action<NotificationSnapshot>? alsoNotify = null)
         {
             Homes = [Default];
             Settings = new SettingsStore(Path.Combine(directory.Root, "settings.json"));
@@ -805,21 +685,21 @@ public sealed class ShellControllerTests
                 DefaultAccount = () => Default, ClaudeCredentialsFile = "C:/test/claude/.credentials.json",
                 ShutdownCodex = home => StoppedHomes.Add(home), ShutdownClaude = () => ClaudeShutdowns++,
                 DiscoverGrokHomes = () => GrokHomes, FetchGrok = home => GrokFetch(home)
-            }, Runtime, Launcher, AutoLaunch, snapshot => Notifications.Add(snapshot),
+            }, Runtime, Launcher, AutoLaunch, snapshot => { Notifications.Add(snapshot); alsoNotify?.Invoke(snapshot); },
                 () => NotificationDisposals++, "4.0.0", Logs.Add);
         }
 
         public void Dispose() { Controller.Dispose(); directory.Dispose(); }
     }
 
-    private sealed class FakeLauncher : ILoginLauncher
+    internal sealed class FakeLauncher : ILoginLauncher
     {
         public bool Success { get; set; } = true;
-        public List<(string Target, CodexAccount? Account, bool Silent)> Starts { get; } = [];
-        public bool Start(string target, CodexAccount? account, bool silent) { Starts.Add((target, account, silent)); return Success; }
+        public List<(string Target, CodexAccount? Account)> Starts { get; } = [];
+        public bool Start(string target, CodexAccount? account) { Starts.Add((target, account)); return Success; }
     }
 
-    private sealed class FakeRuntime : IShellRuntime
+    internal sealed class FakeRuntime : IShellRuntime
     {
         public long NowMilliseconds { get; set; } = 1000000;
         public string? Signature { get; set; } = "baseline";
@@ -834,7 +714,7 @@ public sealed class ShellControllerTests
         }
     }
 
-    private sealed class FakeTimer(TimeSpan delay, Func<Task> callback, bool repeat) : IDisposable
+    internal sealed class FakeTimer(TimeSpan delay, Func<Task> callback, bool repeat) : IDisposable
     {
         public TimeSpan Delay { get; } = delay;
         public bool Repeat { get; } = repeat;
