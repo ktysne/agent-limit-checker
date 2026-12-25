@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using AgentLimitChecker.Core.Notifications;
 using AgentLimitChecker.Core.Providers;
-using AgentLimitChecker.Core.Providers.Claude;
 using AgentLimitChecker.Core.Providers.Codex;
 using AgentLimitChecker.Core.Providers.Grok;
 using AgentLimitChecker.Core.Settings;
@@ -12,7 +11,8 @@ public sealed class ShellController : IDisposable
 {
     public static readonly TimeSpan LoginWatchInterval = TimeSpan.FromMilliseconds(1500);
     public static readonly TimeSpan LoginWatchTimeout = TimeSpan.FromMinutes(5);
-    public static readonly TimeSpan AutoLoginCooldown = TimeSpan.FromMinutes(10);
+    /// <summary>詳細画面を開く操作と「今すぐ更新」で Claude の CLI を続けて起動しない間隔。前回の起動の開始から数える。</summary>
+    public static readonly TimeSpan ClaudeMinInterval = TimeSpan.FromSeconds(60);
     private readonly object gate = new();
     private readonly SettingsStore settings;
     private readonly ShellProviders providers;
@@ -32,8 +32,11 @@ public sealed class ShellController : IDisposable
     private IReadOnlyList<GrokAccount> discoveredGrokAccounts = [];
     private HashSet<string> knownHomes = [];
     private long fetchedAt;
-    private long lastAutoLoginAt;
-    private bool reauthPending;
+    private long claudeFetchedAt;
+    private long? lastClaudeStartAt;
+    private bool claudeFetching;
+    private Task? claudeTask;
+    private int claudeTaskGeneration;
     private bool polling;
     private Task? refreshTask;
     private bool disposed;
@@ -58,18 +61,25 @@ public sealed class ShellController : IDisposable
         settings.Load(), autoLaunch.IsEnabled, polling, theme, version,
         new(watchers.ContainsKey("claude"), watchers.Keys.Where(k => k.StartsWith("codex:", StringComparison.Ordinal))
             .ToDictionary(k => k[6..], _ => true, StringComparer.Ordinal)))
-        { DiscoveredCodexAccounts = discoveredAccounts, GrokAccounts = grokAccounts, DiscoveredGrokAccounts = discoveredGrokAccounts };
+        {
+            DiscoveredCodexAccounts = discoveredAccounts, GrokAccounts = grokAccounts, DiscoveredGrokAccounts = discoveredGrokAccounts,
+            ClaudeFetchedAt = claudeFetchedAt, IsClaudeFetching = claudeFetching, NowMilliseconds = runtime.NowMilliseconds
+        };
 
     private void Publish() => SnapshotChanged?.Invoke(BuildSnapshot());
 
+    // 起動時と周期の取得では Claude の CLI を起動しない。Claude の取得は利用者の操作を契機にする。
     public async Task StartAsync()
     {
-        await RefreshNowAsync().ConfigureAwait(false);
+        await RefreshProvidersAsync().ConfigureAwait(false);
         lock (gate) { if (!disposed) RestartPolling(); }
     }
 
+    /// <summary>「今すぐ更新」。Codex と Grok に加えて Claude も取得する。Claude は独立して進み、他の反映を待たせない。</summary>
+    public Task RefreshNowAsync() => Task.WhenAll(RefreshProvidersAsync(), RefreshClaudeAsync(throttled: true));
+
     // 取得中に呼ばれたら新しい取得は始めず、進行中の取得の完了を待って返る。
-    public async Task RefreshNowAsync()
+    private async Task RefreshProvidersAsync()
     {
         Task? running = null;
         TaskCompletionSource? done = null;
@@ -102,14 +112,13 @@ public sealed class ShellController : IDisposable
         {
             // 探索とプロバイダの同期部分も UI スレッドから離す。
             var (discovered, grokDiscovered) = await Task.Run(() => (providers.DiscoverHomes(), providers.DiscoverGrokHomes())).ConfigureAwait(false);
-            var claudeTask = SettleAsync(configAtStart, "claude", config => config.ShowClaude, providers.FetchClaude);
             var codexTasks = discovered.Select(a => SettleAsync(configAtStart, "codex:" + a.Label,
                 config => !config.HiddenCodexAccounts.Contains(a.Label), () => providers.FetchCodex(a.Home))).ToArray();
-            // Grok Build は期限切れの token の更新待ちで 15 秒以上かかりうるため、Claude と Codex の反映を待たせず、
+            // Grok Build は期限切れの token の更新待ちで 15 秒以上かかりうるため、Codex の反映を待たせず、
             // そろった後に別の反映として扱う。
             var grokTasks = grokDiscovered.Select(a => SettleAsync(configAtStart, "grok:" + a.Label,
                 config => !config.HiddenGrokAccounts.Contains(a.Label), () => providers.FetchGrok(a.Home))).ToArray();
-            await Task.WhenAll(codexTasks.Prepend(claudeTask)).ConfigureAwait(false);
+            await Task.WhenAll(codexTasks).ConfigureAwait(false);
             lock (gate)
             {
                 if (disposed) return;
@@ -140,9 +149,6 @@ public sealed class ShellController : IDisposable
                 }
                 foreach (var home in knownHomes.Except(homes)) StopCodex(home);
                 knownHomes = homes;
-                var (claudeResult, claudeGeneration) = claudeTask.Result;
-                if (!config.ShowClaude) claude = null;
-                else if (claudeGeneration == visibilityGenerations.GetValueOrDefault("claude")) claude = claudeResult;
                 if (discovered.Count == 0)
                 {
                     var fallback = providers.DefaultAccount();
@@ -156,7 +162,6 @@ public sealed class ShellController : IDisposable
                 grokAccounts = grokAccounts.Where(a => !config.HiddenGrokAccounts.Contains(a.Account.Label) &&
                     grokDiscovered.Any(d => d.Id == a.Account.Id)).ToArray();
                 fetchedAt = runtime.NowMilliseconds;
-                reauthPending = IsClaudeAuthError(claude?.Error?.Code);
                 // Grok の取得が残っているあいだは、取得を重ねないよう polling を保つ。
                 polling = grokTasks.Length > 0;
                 notify(BuildSnapshot().ToNotificationSnapshot());
@@ -218,8 +223,7 @@ public sealed class ShellController : IDisposable
         {
             var code = (error as ProviderException)?.Code ?? "unknown";
             log("[poll] provider failed " + code);
-            return (new(false, Error: new(code, error is ProviderException ? error.Message : "利用状況の取得に失敗しました。",
-                (error as ClaudeProviderException)?.RetryAfter)), generation);
+            return (new(false, Error: new(code, error is ProviderException ? error.Message : "利用状況の取得に失敗しました。")), generation);
         }
     }
 
@@ -236,7 +240,7 @@ public sealed class ShellController : IDisposable
     private void RestartPolling()
     {
         pollTimer?.Dispose();
-        pollTimer = runtime.Schedule(TimeSpan.FromSeconds(settings.Load().PollingIntervalSec), RefreshNowAsync, repeat: true);
+        pollTimer = runtime.Schedule(TimeSpan.FromSeconds(settings.Load().PollingIntervalSec), RefreshProvidersAsync, repeat: true);
     }
 
     public void SetPollingInterval(int seconds)
@@ -301,23 +305,90 @@ public sealed class ShellController : IDisposable
 
     public Task SetClaudeVisible(bool visible)
     {
-        Task? stale;
         lock (gate)
         {
             if (disposed || settings.Load().ShowClaude == visible) return Task.CompletedTask;
             settings.Save(new JsonObject { ["showClaude"] = visible });
             visibilityGenerations["claude"] = visibilityGenerations.GetValueOrDefault("claude") + 1;
-            stale = polling ? refreshTask : null;
             if (!visible)
             {
                 claude = null;
-                reauthPending = false;
+                claudeFetchedAt = 0;
                 StopWatcher("claude");
                 notify(BuildSnapshot().ToNotificationSnapshot());
             }
             Publish();
         }
-        return visible ? RefreshAfterAsync(stale) : Task.CompletedTask;
+        return visible ? RefreshClaudeAsync(throttled: false) : Task.CompletedTask;
+    }
+
+    // 同時に動かす取得は 1 つだけ。制限を受ける呼び出しは進行中の取得を共有する。
+    // 受けない呼び出しは、自分の要求より前の世代で始まった取得の完了を待って取り直し、後の世代で始まった取得は共有する。
+    private async Task RefreshClaudeAsync(bool throttled)
+    {
+        int requested;
+        lock (gate) requested = visibilityGenerations.GetValueOrDefault("claude");
+        while (true)
+        {
+            Task? running = null;
+            var share = false;
+            TaskCompletionSource? done = null;
+            var generation = 0;
+            lock (gate)
+            {
+                if (disposed || !settings.Load().ShowClaude) return;
+                var now = runtime.NowMilliseconds;
+                if (claudeTask is { IsCompleted: false } inFlight)
+                {
+                    running = inFlight;
+                    share = throttled || claudeTaskGeneration >= requested;
+                }
+                else if (throttled && lastClaudeStartAt is { } started && now - started < ClaudeMinInterval.TotalMilliseconds) return;
+                else
+                {
+                    done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    claudeTask = done.Task;
+                    claudeFetching = true;
+                    lastClaudeStartAt = now;
+                    generation = visibilityGenerations.GetValueOrDefault("claude");
+                    claudeTaskGeneration = generation;
+                    Publish();
+                }
+            }
+            if (done is null)
+            {
+                await running!.ConfigureAwait(false);
+                if (share) return;
+                continue;
+            }
+            try { await RunClaudeFetchAsync(generation).ConfigureAwait(false); }
+            finally { done.SetResult(); }
+            return;
+        }
+    }
+
+    private async Task RunClaudeFetchAsync(int generation)
+    {
+        ServiceResult result;
+        try { result = new(true, await Task.Run(providers.FetchClaude).ConfigureAwait(false)); }
+        catch (Exception error)
+        {
+            var code = (error as ProviderException)?.Code ?? "unknown";
+            log("[poll] provider failed " + code);
+            result = new(false, Error: new(code, error is ProviderException ? error.Message : "利用状況の取得に失敗しました。"));
+        }
+        lock (gate)
+        {
+            claudeFetching = false;
+            if (disposed) return;
+            if (settings.Load().ShowClaude && generation == visibilityGenerations.GetValueOrDefault("claude"))
+            {
+                claude = result;
+                claudeFetchedAt = runtime.NowMilliseconds;
+            }
+            notify(BuildSnapshot().ToNotificationSnapshot());
+            Publish();
+        }
     }
 
     public Task SetCodexAccountVisible(string label, bool visible)
@@ -381,7 +452,7 @@ public sealed class ShellController : IDisposable
     private async Task RefreshAfterAsync(Task? stale)
     {
         if (stale is not null) await stale.ConfigureAwait(false);
-        await RefreshNowAsync().ConfigureAwait(false);
+        await RefreshProvidersAsync().ConfigureAwait(false);
     }
 
     public void SetTheme(string value)
@@ -403,22 +474,10 @@ public sealed class ShellController : IDisposable
         }
     }
 
-    public static bool IsClaudeAuthError(string? code) => code is "claude_unauthorized" or "claude_credentials_missing";
-    public static bool CanStartReauth(bool pending, bool watching, long nowMs, long lastAttemptMs) =>
-        pending && !watching && nowMs - lastAttemptMs > AutoLoginCooldown.TotalMilliseconds;
+    /// <summary>詳細画面を開いたときに呼ぶ。Claude だけを取得する。</summary>
+    public Task OnDetailsOpenedAsync() => RefreshClaudeAsync(throttled: true);
 
-    public async Task OnDetailsOpenedAsync()
-    {
-        lock (gate)
-        {
-            if (disposed || !settings.Load().ShowClaude ||
-                !CanStartReauth(reauthPending, watchers.ContainsKey("claude"), runtime.NowMilliseconds, lastAutoLoginAt)) return;
-            lastAutoLoginAt = runtime.NowMilliseconds;
-        }
-        await OpenLoginAsync("claude", silent: true).ConfigureAwait(false);
-    }
-
-    public async Task<bool> OpenLoginAsync(string target, string? accountId = null, bool silent = false)
+    public async Task<bool> OpenLoginAsync(string target, string? accountId = null)
     {
         target = target == "codex" ? "codex" : "claude";
         CodexAccount? account;
@@ -430,7 +489,7 @@ public sealed class ShellController : IDisposable
             account = target == "codex" ? ResolveCodexLoginAccount(accountId) : null;
             if (target == "codex" ? account is null : !settings.Load().ShowClaude) return false;
             key = account is not null ? "codex:" + account.Id : "claude";
-            try { if (!launcher.Start(target, account, silent)) return false; }
+            try { if (!launcher.Start(target, account)) return false; }
             catch { log("[login] failed to spawn"); return false; }
             StopWatcher(key);
             watch = new(account);
@@ -476,10 +535,18 @@ public sealed class ShellController : IDisposable
             Publish();
         }
         if (!completed) return;
-        // ログインの完了より前に始まった取得は古い資格情報で動いているので、その完了を待ってから取り直す。
-        Task? stale;
-        lock (gate) stale = polling ? refreshTask : null;
-        await RefreshAfterAsync(stale).ConfigureAwait(false);
+        // ログインの完了より前に始まった取得は古い資格情報で動いているので、その結果は反映せず、完了を待ってから取り直す。
+        if (watch.Account is null)
+        {
+            lock (gate) visibilityGenerations["claude"] = visibilityGenerations.GetValueOrDefault("claude") + 1;
+            await RefreshClaudeAsync(throttled: false).ConfigureAwait(false);
+        }
+        else
+        {
+            Task? stale;
+            lock (gate) stale = polling ? refreshTask : null;
+            await RefreshAfterAsync(stale).ConfigureAwait(false);
+        }
         lock (gate) { if (!disposed) ShowDetailsRequested?.Invoke(); }
     }
 

@@ -44,6 +44,34 @@ public sealed class PopoverPresentationTests
         Assert.Equal(expected, PopoverPresentation.ErrorHint(code));
 
     [Theory]
+    [InlineData("claude_usage_not_local", "Claude Code の /usage が通常の問い合わせとして実行されたため、取得を止めました。アプリを再起動するまで再開しません。")]
+    [InlineData("claude_unauthorized", "🔑 ボタンか `claude auth login` でサブスクリプションにログインしてください。完了すると自動で更新します。")]
+    [InlineData("claude_cli_missing", "Claude Code CLI が見つかりません。PATH に追加するか CLAUDE_PATH に実行ファイルパスを設定してください。")]
+    [InlineData("claude_timeout", "")]
+    [InlineData("claude_cli_error", "")]
+    public void Claudeのエラーに対応する案内を表示する(string code, string expected) =>
+        Assert.Equal(expected, PopoverPresentation.ErrorHint(code));
+
+    [Theory]
+    [InlineData("2026-12-25T05:32:00Z", "2026-12-25T12:00:00Z", "05:32 時点")]
+    [InlineData("2026-12-25T00:00:00Z", "2026-12-25T23:59:59Z", "00:00 時点")]
+    [InlineData("2026-12-24T14:32:00Z", "2026-12-25T00:00:00Z", "12/24 14:32 時点")]
+    [InlineData("2025-12-25T14:32:00Z", "2026-12-25T14:32:00Z", "12/25 14:32 時点")]
+    public void 取得した時刻は当日なら時刻だけ_当日でなければ日付つきで表示する(string fetched, string now, string expected) =>
+        Assert.Equal(expected, PopoverPresentation.FetchedAtLabel(Ms(fetched), Ms(now), TimeZoneInfo.Utc));
+
+    [Fact]
+    public void 取得した時刻の当日の判定は指定のタイムゾーンの暦で行う()
+    {
+        var jst = TimeZoneInfo.CreateCustomTimeZone("jst", TimeSpan.FromHours(9), "jst", "jst");
+
+        Assert.Equal("00:30 時点", PopoverPresentation.FetchedAtLabel(Ms("2026-12-24T15:30:00Z"), Ms("2026-12-25T00:10:00Z"), jst));
+        Assert.Equal("12/24 23:30 時点", PopoverPresentation.FetchedAtLabel(Ms("2026-12-24T14:30:00Z"), Ms("2026-12-25T00:10:00Z"), jst));
+    }
+
+    private static long Ms(string utc) => DateTimeOffset.Parse(utc, System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
+
+    [Theory]
     [InlineData(500, 1040, 0, 0, 1920, 1040)]
     [InlineData(500, 0, 0, 40, 1920, 1040)]
     [InlineData(0, 500, 40, 0, 1880, 1080)]

@@ -32,9 +32,12 @@ public sealed class TrayPresentationTests
     public void PercentLabelsMatchJavascriptRoundingAndBoundaries(double? value, string expected) => Assert.Equal(expected, TrayPresentation.PercentLabel(value));
 
     [Theory]
-    [InlineData("claude_credentials_missing", "login required")]
     [InlineData("claude_unauthorized", "login required")]
-    [InlineData("claude_rate_limited", "rate limited")]
+    [InlineData("claude_cli_missing", "CLI missing")]
+    [InlineData("claude_usage_not_local", "stopped")]
+    [InlineData("claude_cli_error", "error")]
+    [InlineData("claude_parse_error", "error")]
+    [InlineData("claude_usage_unavailable", "error")]
     [InlineData("codex_cli_missing", "CLI missing")]
     [InlineData("codex_rpc_error", "login required")]
     [InlineData("codex_home_missing", "login required")]
@@ -44,18 +47,59 @@ public sealed class TrayPresentationTests
     [InlineData("grok_timeout", "timeout")]
     [InlineData("grok_rpc_error", "error")]
     [InlineData("claude_timeout", "timeout")]
-    [InlineData("claude_network", "network error")]
     [InlineData("unknown", "error")]
     public void ErrorSummariesMatchElectron(string code, string expected) => Assert.Equal(expected, TrayPresentation.ErrorSummary(new(code, "ignored")));
 
     [Fact]
     public void TooltipUsesTitleClaudeAndOneLinePerCodexAccount()
     {
-        Assert.Equal("Agent Limit Checker\nClaude: 取得中\nCodex: 取得中", TrayPresentation.Tooltip(Snapshot()));
+        Assert.Equal("Agent Limit Checker\nClaude: 未取得\nCodex: 取得中", TrayPresentation.Tooltip(Snapshot()));
         var snapshot = Snapshot(Success(.125), Account("default", ".codex", "Codex Main", Success(.9), true),
             Account("review", ".codex-review", "Review", new(false, Error: new("codex_timeout", "ignored"))));
         Assert.Equal("Agent Limit Checker\nClaude: 13%\nCodex Main: 90%\nReview: timeout", TrayPresentation.Tooltip(snapshot));
-        Assert.Equal("Claude: --%", TrayPresentation.ServiceStatusLabel("Claude", Success(null)));
+        Assert.Equal("Claude: --%", TrayPresentation.ClaudeStatusLabel(Snapshot(Success(null))));
+    }
+
+    [Fact]
+    public void ClaudeWithoutAResultIsNotFetchedUntilAFetchIsRunning()
+    {
+        var idle = Snapshot();
+        var fetching = idle with { IsClaudeFetching = true };
+
+        Assert.Contains("Claude: 未取得", TrayPresentation.Tooltip(idle));
+        Assert.Contains("Claude: 取得中", TrayPresentation.Tooltip(fetching));
+        Assert.Equal("Claude 5h: 未取得", TrayPresentation.Menu(idle)[0].Label);
+        Assert.Equal("Claude 5h: 取得中", TrayPresentation.Menu(fetching)[0].Label);
+    }
+
+    [Theory]
+    [InlineData(999, "50%")]
+    [InlineData(1000, "--%")]
+    [InlineData(1001, "--%")]
+    [InlineData(0, "50%")]
+    public void ClaudeFiveHourPastItsResetTimeShowsDashesInTooltipAndMenu(long now, string expected)
+    {
+        var claude = new ServiceResult(true, new(new RateLimit(.5, 1000), null, [], null, null, null));
+        var snapshot = Snapshot(claude) with { NowMilliseconds = now };
+
+        Assert.Equal(expected == "--%" ? null : .5, TrayPresentation.ClaudeUtilization(snapshot));
+        Assert.Contains("Claude: " + expected, TrayPresentation.Tooltip(snapshot));
+        Assert.Equal("Claude 5h: " + expected, TrayPresentation.Menu(snapshot)[0].Label);
+    }
+
+    [Fact]
+    public void CodexAndGrokKeepTheirUtilizationAfterTheirResetTime()
+    {
+        var past = new ServiceResult(true, new(new RateLimit(.9, 1000), null, [], null, null, null));
+        var snapshot = Snapshot(null, Account("default", ".codex", "Codex", past, true)) with
+        {
+            NowMilliseconds = 5000,
+            GrokAccounts = [GrokAccount(".grok", "Grok Build", new(true, new(null, new RateLimit(.25, 1000), [], null, null, null)))],
+        };
+
+        Assert.Equal(.9, TrayPresentation.CodexUtilization(snapshot));
+        Assert.Contains("Codex: 90%", TrayPresentation.Tooltip(snapshot));
+        Assert.Contains("Grok Build: 25%", TrayPresentation.Tooltip(snapshot));
     }
 
     [Fact]
@@ -98,7 +142,7 @@ public sealed class TrayPresentationTests
         var snapshot = Snapshot(Success(.5), Account("default", ".codex", "Codex", Success(.9), true));
 
         Assert.DoesNotContain("Grok", TrayPresentation.Tooltip(snapshot));
-        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.Contains("Grok", StringComparison.Ordinal));
+        Assert.DoesNotContain(TrayPresentation.Menu(snapshot), item => item.Label.StartsWith("Grok", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -134,8 +178,8 @@ public sealed class TrayPresentationTests
         Assert.Equal("Codex 5h:  90%", menu[1].Label);
         Assert.False(menu[0].Enabled);
         Assert.False(menu[1].Enabled);
-        Assert.Equal(new[] { "", "詳細を表示", "今すぐ更新", "", "claude login (新しいターミナルで実行)",
-            "codex login (新しいターミナルで実行)", "", "ログイン時に自動起動", "更新間隔", "", "終了" }, menu.Skip(2).Select(m => m.Label));
+        Assert.Equal(new[] { "", "詳細を表示", "今すぐ更新", "", "claude auth login (新しいターミナルで実行)",
+            "codex login (新しいターミナルで実行)", "", "ログイン時に自動起動", "更新間隔 (Codex・Grok)", "", "終了" }, menu.Skip(2).Select(m => m.Label));
         Assert.All(menu.Where(m => m.Label == ""), m => Assert.Equal(TrayMenuKind.Separator, m.Kind));
         var autoLaunch = Assert.Single(menu, m => m.Command == "auto-launch");
         Assert.Equal(TrayMenuKind.Checkbox, autoLaunch.Kind);
@@ -210,7 +254,7 @@ public sealed class TrayPresentationTests
     public void InitialMenuHasDisabledUnknownUsageAndDefaultLogin()
     {
         var menu = TrayPresentation.Menu(Snapshot());
-        Assert.Equal("Claude 5h: --%", menu[0].Label);
+        Assert.Equal("Claude 5h: 未取得", menu[0].Label);
         Assert.Equal("Codex 5h:  --%", menu[1].Label);
         Assert.Equal(Default.Id, Assert.Single(menu, m => m.Command == "codex-login").Argument);
     }

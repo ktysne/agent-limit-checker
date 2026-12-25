@@ -147,8 +147,8 @@
        </Grid>
       </Button>
      </Grid>
-     <TextBlock x:Name="Loading" Text="取得中…" FontSize="12" Foreground="{DynamicResource Muted}" Visibility="Collapsed"/>
-     <TextBlock x:Name="Plan" Text="{Binding Plan}" FontSize="10" LineHeight="12" Foreground="{DynamicResource Muted}" Margin="0,-2,0,8"/>
+     <TextBlock x:Name="Loading" Text="{Binding LoadingText}" FontSize="12" Foreground="{DynamicResource Muted}" Visibility="Collapsed"/>
+     <TextBlock x:Name="Caption" Text="{Binding Caption}" FontSize="10" LineHeight="12" Foreground="{DynamicResource Muted}" Margin="0,-2,0,8"/>
      <Border x:Name="Error" Background="{DynamicResource ErrorBg}" BorderBrush="{DynamicResource ErrorBorder}" BorderThickness="3,0,0,0" CornerRadius="4" Padding="10,8" Visibility="Collapsed">
       <StackPanel>
        <TextBlock Text="{Binding ErrorTitle}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ErrorTitle}" Margin="0,0,0,4"/>
@@ -178,7 +178,7 @@
     </StackPanel>
    </Border>
    <DataTemplate.Triggers>
-    <DataTrigger Binding="{Binding Plan}" Value=""><Setter TargetName="Plan" Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding Caption}" Value=""><Setter TargetName="Caption" Property="Visibility" Value="Collapsed"/></DataTrigger>
     <DataTrigger Binding="{Binding Loading}" Value="True"><Setter TargetName="Loading" Property="Visibility" Value="Visible"/></DataTrigger>
     <DataTrigger Binding="{Binding HasError}" Value="True"><Setter TargetName="Error" Property="Visibility" Value="Visible"/></DataTrigger>
     <DataTrigger Binding="{Binding ShowLogin}" Value="False"><Setter TargetName="LoginButton" Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -203,7 +203,7 @@
     <StackPanel>
      <TextBlock Text="設定" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
      <Grid Margin="0,0,0,8">
-      <TextBlock Text="更新間隔" FontSize="12" Foreground="{DynamicResource Label}" VerticalAlignment="Center"/>
+      <TextBlock Text="更新間隔 (Codex・Grok)" FontSize="12" Foreground="{DynamicResource Label}" VerticalAlignment="Center"/>
       <ComboBox x:Name="Interval" HorizontalAlignment="Right" FontSize="12" Padding="6,3" SelectedValuePath="Tag" SelectionChanged="OnInterval" Background="{DynamicResource Field}" Foreground="{DynamicResource Text}" BorderBrush="{DynamicResource FieldBorder}">
        <ComboBoxItem Tag="30">30秒</ComboBoxItem><ComboBoxItem Tag="60">1分</ComboBoxItem><ComboBoxItem Tag="120">2分</ComboBoxItem><ComboBoxItem Tag="300">5分</ComboBoxItem><ComboBoxItem Tag="600">10分</ComboBoxItem>
       </ComboBox>

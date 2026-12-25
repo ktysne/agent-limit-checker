@@ -13,7 +13,7 @@ internal static class TrayIconRenderer
 
     public static Icon Create(int size, ShellSnapshot snapshot)
     {
-        using var bitmap = CreateBitmap(size, snapshot.ShowClaude ? TrayPresentation.Utilization(snapshot.Claude) : null,
+        using var bitmap = CreateBitmap(size, snapshot.ShowClaude ? TrayPresentation.ClaudeUtilization(snapshot) : null,
             TrayPresentation.CodexUtilization(snapshot), snapshot.ShowClaude && snapshot.Claude is { Ok: false },
             snapshot.CodexAccounts.Any(a => !a.Result.Ok));
         var handle = bitmap.GetHicon();

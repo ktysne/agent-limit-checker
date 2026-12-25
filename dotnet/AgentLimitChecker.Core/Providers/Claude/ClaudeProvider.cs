@@ -1,217 +1,172 @@
-using System.Globalization;
-using System.Net.Http.Headers;
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.ComponentModel;
+using System.Text;
+using AgentLimitChecker.Core.Providers.Codex;
 
 namespace AgentLimitChecker.Core.Providers.Claude;
 
-public sealed class ClaudeProviderException(string code, string message, int? status = null, double? retryAfter = null)
-    : ProviderException(code, message)
-{
-    public int? Status { get; } = status;
-    public double? RetryAfter { get; } = retryAfter;
-    internal string? OAuthError { get; init; }
-}
-
+/// <summary>呼ばれるたびに公式 CLI の `claude -p /usage` を 1 回だけ実行して使用率を返す。トークンは読まず、API も呼ばない。</summary>
 public sealed class ClaudeProvider : IDisposable
 {
-    internal const string UsageUrl = "https://api.anthropic.com/api/oauth/usage";
-    internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(12);
-    private const string UnauthorizedMessage = "Anthropic から認証エラー (401)。`claude login` で再ログインしてください。";
-    private readonly HttpClient client;
-    private readonly bool ownsClient;
-    private readonly Func<IReadOnlyDictionary<string, string>> environment;
-    private readonly Func<double> now;
+    internal static readonly TimeSpan CliTimeout = TimeSpan.FromSeconds(30);
+    internal const string CliArguments = "-p /usage --output-format json --setting-sources \"\" --no-session-persistence --strict-mcp-config --tools \"\"";
+    private readonly Func<CodexStartInfo, ICodexProcess> start;
+    private readonly Func<string?> executable;
+    private readonly IReadOnlyDictionary<string, string> environment;
+    private readonly Func<DateTimeOffset> now;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    private readonly Func<string, bool> fileExists;
+    private readonly Action<string> createDirectory;
+    private readonly SemaphoreSlim running = new(1, 1);
+    private readonly object gate = new();
+    private ICodexProcess? current;
+    private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // 推論が走ったと判断した後は、アプリを再起動するまで CLI を起動しない。
+    private bool notLocal;
     private bool disposed;
 
-    public ClaudeProvider() : this(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }),
-        CliPaths.CurrentEnvironment, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), true) { }
-    internal ClaudeProvider(HttpClient client, Func<IReadOnlyDictionary<string, string>> environment, Func<double> now,
-        bool ownsClient = false)
+    public ClaudeProvider() : this(null) { }
+
+    internal ClaudeProvider(Func<CodexStartInfo, ICodexProcess>? start, Func<string?>? executable = null,
+        IReadOnlyDictionary<string, string>? environment = null, Func<DateTimeOffset>? now = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<string, bool>? fileExists = null,
+        Action<string>? createDirectory = null)
     {
-        this.client = client;
-        this.environment = environment;
-        this.now = now;
-        this.ownsClient = ownsClient;
+        this.start = start ?? CodexProcess.Start;
+        this.environment = environment ?? CliPaths.CurrentEnvironment();
+        this.executable = executable ?? (() => CliPaths.ResolveClaudeExecutable(this.environment));
+        this.now = now ?? (() => DateTimeOffset.UtcNow);
+        this.delay = delay ?? Task.Delay;
+        this.fileExists = fileExists ?? File.Exists;
+        this.createDirectory = createDirectory ?? (path => Directory.CreateDirectory(path));
     }
+
+    /// <summary>ログインの完了を、更新時刻と長さの変化だけで検知するためのパス。中身は開かない。</summary>
     public static string CredentialsPath(IReadOnlyDictionary<string, string>? env = null)
     {
         env ??= CliPaths.CurrentEnvironment();
         var dir = CliPaths.Get(env, "CLAUDE_CONFIG_DIR")?.Trim();
         return Path.Combine(string.IsNullOrEmpty(dir) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude") : dir, ".credentials.json");
     }
-    internal static (string Endpoint, string ClientId) RefreshConfig(IReadOnlyDictionary<string, string>? env = null)
+
+    // 利用者のプロジェクトを CLI に読ませないため、専用の空のフォルダーで実行する。
+    internal static string WorkingDirectory(IReadOnlyDictionary<string, string> env)
     {
-        env ??= CliPaths.CurrentEnvironment();
-        var endpoint = CliPaths.Get(env, "CLAUDE_OAUTH_TOKEN_ENDPOINT");
-        var id = CliPaths.Get(env, "CLAUDE_OAUTH_CLIENT_ID");
-        return (string.IsNullOrEmpty(endpoint) ? "https://platform.claude.com/v1/oauth/token" : endpoint,
-            string.IsNullOrEmpty(id) ? "9d1c250a-e61b-44d9-88ed-5944d1962f5e" : id);
+        var local = CliPaths.Get(env, "LOCALAPPDATA");
+        if (string.IsNullOrEmpty(local)) local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(local, "agent-limit-checker", "claude-usage");
     }
-    internal sealed class Credentials(JsonObject raw, JsonObject oauth, string accessToken)
+
+    internal static IReadOnlyDictionary<string, string> BuildChildEnv(IReadOnlyDictionary<string, string> env)
     {
-        internal JsonObject Raw { get; } = raw;
-        internal JsonObject Oauth { get; } = oauth;
-        internal string AccessToken { get; } = accessToken;
+        // ANTHROPIC_API_KEY など、認証の方式を変える変数は通さない。
+        string[] allow = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "USERNAME", "TEMP", "TMP", "SystemRoot", "windir",
+            "PATH", "PATHEXT", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH",
+            "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ComSpec", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"];
+        var child = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in allow) if (env.TryGetValue(key, out var value)) child[key] = value;
+        return child;
     }
-    internal async Task<Credentials> ReadCredentialsAsync()
+
+    internal static CodexStartInfo BuildStartInfo(string exe, IReadOnlyDictionary<string, string> env, string workingDirectory,
+        Func<string, bool>? fileExists = null)
     {
-        string raw;
-        try { raw = await File.ReadAllTextAsync(CredentialsPath(environment())).ConfigureAwait(false); }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        { throw new ProviderException("claude_credentials_missing", "Claude Code の認証情報が見つかりません。`claude login` を実行してください。"); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { throw new ProviderException("claude_credentials_unreadable", "認証ファイルを読めません: ファイルへのアクセスに失敗しました。"); }
-        JsonNode? parsed;
-        try { parsed = JsonNode.Parse(raw); }
-        catch (JsonException) { throw new ProviderException("claude_credentials_invalid", "認証ファイルの JSON が不正です: JSON の解析に失敗しました。"); }
-        var oauth = ClaudeValues.Get(parsed, "claudeAiOauth") as JsonObject;
-        var token = ClaudeValues.Text(ClaudeValues.Get(oauth, "accessToken"));
-        if (parsed is not JsonObject obj || oauth == null || string.IsNullOrEmpty(token))
-            throw new ProviderException("claude_credentials_missing", "アクセストークンが見つかりません。`claude login` で再ログインしてください。");
-        return new(obj, oauth, token);
+        fileExists ??= File.Exists;
+        var childEnv = BuildChildEnv(env);
+        var isScript = exe.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+            exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+        if (isScript)
+        {
+            // npm の shim 越しだと、空文字列の引数が落ちることがある。実体があれば直接起動する。
+            var native = Path.Combine(Path.GetDirectoryName(exe) ?? "", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            if (fileExists(native)) return new(native, CliArguments, childEnv, workingDirectory);
+        }
+        if (exe.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase))
+        {
+            var shim = Path.ChangeExtension(exe, ".cmd");
+            if (!fileExists(shim))
+                return new("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{exe}\" {CliArguments}", childEnv, workingDirectory);
+            exe = shim;
+        }
+        if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            return new(CliPaths.Get(env, "ComSpec") ?? "cmd.exe", $"/d /s /c \"\"{exe}\" {CliArguments}\"", childEnv, workingDirectory);
+        return new(exe, CliArguments, childEnv, workingDirectory);
     }
-    internal async Task<Credentials?> ReadFreshCredentialsIfChangedAsync(string previousAccessToken)
+
+    public async Task<UsageSnapshot> FetchAsync()
     {
-        var latest = await ReadCredentialsAsync().ConfigureAwait(false);
-        return latest.AccessToken != previousAccessToken ? latest : null;
-    }
-    internal async Task WriteCredentialsFileAsync(JsonObject next)
-    {
-        var target = CredentialsPath(environment());
-        var temp = Path.Combine(Path.GetDirectoryName(target)!, $".credentials.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");
+        await running.WaitAsync().ConfigureAwait(false);
         try
         {
-            await File.WriteAllTextAsync(temp, next.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n").ConfigureAwait(false);
-            File.Move(temp, target, true);
+            lock (gate)
+            {
+                if (disposed) throw Stopped();
+                if (notLocal) throw new ProviderException(ClaudeUsageParser.NotLocalCode, ClaudeUsageParser.NotLocalMessage);
+            }
+            try { return await RunOnceAsync().ConfigureAwait(false); }
+            catch (ProviderException error) when (error.Code == ClaudeUsageParser.NotLocalCode)
+            {
+                lock (gate) notLocal = true;
+                throw;
+            }
+        }
+        finally { running.Release(); }
+    }
+
+    private async Task<UsageSnapshot> RunOnceAsync()
+    {
+        var exe = executable() ?? throw new ProviderException("claude_cli_missing", "Claude Code CLI (claude) が見つかりません。");
+        var workingDirectory = WorkingDirectory(environment);
+        try { createDirectory(workingDirectory); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { throw new ProviderException("claude_cli_error", "Claude Code の作業フォルダーを作成できません。"); }
+        ICodexProcess child;
+        try { child = start(BuildStartInfo(exe, environment, workingDirectory, fileExists)); }
+        catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
+        { throw new ProviderException("claude_cli_error", "Claude Code を起動できません。"); }
+        lock (gate)
+        {
+            if (disposed) { child.Dispose(); throw Stopped(); }
+            current = child;
+        }
+        var output = new StringBuilder();
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ioFailed = false;
+        child.Output += line => { lock (output) output.Append(line).Append('\n'); };
+        child.Exited += code => exited.TrySetResult(code);
+        child.Failed += () => ioFailed = true;
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            child.StartReading();
+            child.CloseInput();
+            var finished = Task.WhenAll(exited.Task, child.OutputDrained);
+            await Task.WhenAny(finished, stopped.Task, delay(CliTimeout, cancel.Token)).ConfigureAwait(false);
+            lock (gate) if (disposed) throw Stopped();
+            if (!finished.IsCompleted) throw new ProviderException("claude_timeout", "Claude Code の応答がタイムアウトしました。");
+            if (ioFailed) throw new ProviderException("claude_cli_error", "Claude Code の入出力でエラーが発生しました。");
+            string text;
+            lock (output) text = output.ToString();
+            return ClaudeUsageParser.Parse(text, exited.Task.Result, now());
         }
         finally
         {
-            try { File.Delete(temp); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            cancel.Cancel();
+            lock (gate) current = null;
+            child.Dispose();
         }
     }
-    internal async Task<Credentials> WriteCredentialsAsync(JsonObject fallbackRaw, JsonObject oauth, string previousAccessToken)
+
+    private static ProviderException Stopped() => new("claude_cli_error", "Claude Code の取得を停止しました。");
+
+    public void Dispose()
     {
-        Credentials? latest;
-        try { latest = await ReadCredentialsAsync().ConfigureAwait(false); }
-        catch (ProviderException) { latest = null; }
-        // CLI が POST 中に更新した token を優先し、回転済みの token を上書きしない。
-        if (latest != null && latest.AccessToken != previousAccessToken) return latest;
-        var next = (JsonObject)(latest?.Raw ?? fallbackRaw).DeepClone();
-        next["claudeAiOauth"] = oauth.DeepClone();
-        await WriteCredentialsFileAsync(next).ConfigureAwait(false);
-        return new(next, (JsonObject)next["claudeAiOauth"]!, ClaudeValues.Text(oauth["accessToken"])!);
-    }
-    internal static string? ParseOAuthErrorBody(string? body)
-    {
-        if (string.IsNullOrEmpty(body)) return null;
-        try
+        ICodexProcess? child;
+        lock (gate)
         {
-            var code = ClaudeValues.Text(ClaudeValues.Get(JsonNode.Parse(body), "error"));
-            return code is "invalid_request" or "invalid_client" or "invalid_grant" or "unauthorized_client" or "unsupported_grant_type" or "invalid_scope" ? code : null;
+            disposed = true;
+            child = current;
         }
-        catch (JsonException) { return null; }
+        stopped.TrySetResult();
+        child?.Dispose();
     }
-    internal static bool IsFatalRefreshError(ProviderException? error) => error?.Code switch
-    {
-        "claude_http_error" => error is ClaudeProviderException { Status: 400 },
-        "claude_unauthorized" or "claude_refresh_token_missing" or "claude_refresh_expired" => true,
-        _ => false
-    };
-    internal static string? DescribeRefreshFailure(ProviderException? error) => error is ClaudeProviderException http
-        ? http.OAuthError ?? (http.Status is { } status ? $"status {status}" : null) : null;
-    internal async Task<JsonNode?> HttpJsonAsync(HttpRequestMessage request, CancellationToken cancellationToken = default)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(RequestTimeout);
-        try
-        {
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-            var status = (int)response.StatusCode;
-            if (status is >= 300 and < 400) throw new ClaudeProviderException("claude_redirect_refused", $"予期しないリダイレクト (status {status})");
-            var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            if (status == 200)
-            {
-                try { return JsonNode.Parse(body); }
-                catch (JsonException) { throw new ProviderException("claude_decode_failed", "レスポンスのJSONを解釈できません: JSON の解析に失敗しました。"); }
-            }
-            if (status == 429)
-            {
-                var raw = response.Headers.TryGetValues("Retry-After", out var values) ? values.FirstOrDefault() : null;
-                var retry = string.IsNullOrEmpty(raw) ? (double?)null : ClaudeValues.CoerceNumber(JsonValue.Create(raw)) ?? double.NaN;
-                var text = retry is { } r && r != 0 && !double.IsNaN(r)
-                    ? $"約 {Math.Max(1, Math.Floor(r / 60 + 0.5)).ToString(CultureInfo.InvariantCulture)} 分後に再試行します。" : "次回ポーリングまで待機します。";
-                throw new ClaudeProviderException("claude_rate_limited", $"Anthropic API のレート制限に達しました (429)。{text}", retryAfter: retry);
-            }
-            // 応答本文は例外に保持せず、UI に出せる固定 OAuth エラーコードだけを残す。
-            throw new ClaudeProviderException(status == 401 ? "claude_unauthorized" : "claude_http_error",
-                status == 401 ? UnauthorizedMessage : $"Anthropic API エラー (status {status})", status)
-                { OAuthError = ParseOAuthErrorBody(body[..Math.Min(500, body.Length)]) };
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new ProviderException("claude_timeout", "通信がタイムアウトしました。"); }
-        catch (HttpRequestException) { throw new ProviderException("claude_network", "ネットワークエラー: 通信に失敗しました。"); }
-        catch (IOException) { throw new ProviderException("claude_network", "ネットワークエラー: 通信に失敗しました。"); }
-    }
-    internal async Task<UsageSnapshot> FetchUsageAsync(string accessToken, CancellationToken cancellationToken = default)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, UsageUrl);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Add("anthropic-beta", "oauth-2025-04-20");
-        request.Headers.Add("Accept", "application/json");
-        request.Headers.Add("User-Agent", "agent-limit-checker/0.1.0");
-        var json = await HttpJsonAsync(request, cancellationToken).ConfigureAwait(false);
-        return new(ClaudeValues.ParseBucket(ClaudeValues.Get(json, "five_hour")), ClaudeValues.ParseBucket(ClaudeValues.Get(json, "seven_day")),
-            ClaudeValues.ParseWeeklyScoped(json), ClaudeValues.ParseCredits(json), null, null, ClaudeValues.ParseCloudCredit(json));
-    }
-    internal async Task<Credentials> RefreshAccessTokenAsync(Credentials credentials, CancellationToken cancellationToken = default)
-    {
-        var token = ClaudeValues.Text(credentials.Oauth["refreshToken"]);
-        if (string.IsNullOrEmpty(token)) throw new ProviderException("claude_refresh_token_missing", "refresh token が見つかりません。`claude login` で再ログインしてください。");
-        if (ClaudeValues.NormalizeExpiresAt(credentials.Oauth["refreshTokenExpiresAt"]) is { } expiry && expiry <= now())
-            throw new ProviderException("claude_refresh_expired", "refresh token の期限が切れています。`claude login` で再ログインしてください。");
-        var reread = await ReadFreshCredentialsIfChangedAsync(credentials.AccessToken).ConfigureAwait(false);
-        if (reread != null) return reread;
-        var config = RefreshConfig(environment());
-        using var request = new HttpRequestMessage(HttpMethod.Post, config.Endpoint);
-        request.Headers.Add("Accept", "application/json");
-        request.Headers.Add("User-Agent", "agent-limit-checker/0.1.0");
-        request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["grant_type"] = "refresh_token", ["refresh_token"] = token, ["client_id"] = config.ClientId });
-        var json = await HttpJsonAsync(request, cancellationToken).ConfigureAwait(false);
-        var oauth = ClaudeValues.MergeRefreshResponse(credentials.Oauth, json, now());
-        return await WriteCredentialsAsync(credentials.Raw, oauth, credentials.AccessToken).ConfigureAwait(false);
-    }
-    private async Task<Credentials> TryRecoverCredentialsAsync(Credentials credentials, CancellationToken cancellationToken)
-    {
-        try { return await RefreshAccessTokenAsync(credentials, cancellationToken).ConfigureAwait(false); }
-        catch (ProviderException error) when (IsFatalRefreshError(error))
-        {
-            var reread = await ReadFreshCredentialsIfChangedAsync(credentials.AccessToken).ConfigureAwait(false);
-            if (reread != null) return reread;
-            var detail = DescribeRefreshFailure(error);
-            throw new ProviderException("claude_unauthorized", UnauthorizedMessage + (detail == null ? "" : $" (refresh 失敗: {detail})"));
-        }
-    }
-    public async Task<UsageSnapshot> FetchAsync(CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        var credentials = await ReadCredentialsAsync().ConfigureAwait(false);
-        if (ClaudeValues.ShouldRefresh(credentials.Oauth, now())) credentials = await TryRecoverCredentialsAsync(credentials, cancellationToken).ConfigureAwait(false);
-        try { return (await FetchUsageAsync(credentials.AccessToken, cancellationToken).ConfigureAwait(false)) with { Plan = ClaudeValues.ExtractPlanLabel(credentials.Oauth) }; }
-        catch (ProviderException error) when (error.Code == "claude_unauthorized")
-        {
-            var reread = await ReadFreshCredentialsIfChangedAsync(credentials.AccessToken).ConfigureAwait(false);
-            if (reread != null)
-            {
-                try { return (await FetchUsageAsync(reread.AccessToken, cancellationToken).ConfigureAwait(false)) with { Plan = ClaudeValues.ExtractPlanLabel(reread.Oauth) }; }
-                catch (ProviderException retryError) when (retryError.Code == "claude_unauthorized") { credentials = reread; }
-            }
-            var recovered = await TryRecoverCredentialsAsync(credentials, cancellationToken).ConfigureAwait(false);
-            return (await FetchUsageAsync(recovered.AccessToken, cancellationToken).ConfigureAwait(false)) with { Plan = ClaudeValues.ExtractPlanLabel(recovered.Oauth) };
-        }
-    }
-    public void Shutdown() { }
-    public void Dispose() { disposed = true; if (ownsClient) client.Dispose(); }
 }

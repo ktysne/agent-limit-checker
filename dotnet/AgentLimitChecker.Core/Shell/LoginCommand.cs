@@ -9,7 +9,7 @@ public static partial class LoginCommand
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex EnvironmentName();
 
-    public static string BuildSilentPsCommand(string executable, IReadOnlyList<string> args) =>
+    private static string Invocation(string executable, IReadOnlyList<string> args) =>
         string.Join(" ", new[] { "&", Quote(executable) }.Concat(args.Select(Quote)));
 
     public static string BuildLoginPsCommand(string executable, IReadOnlyList<string> args,
@@ -18,7 +18,7 @@ public static partial class LoginCommand
         var prefix = string.Concat((environment ?? new Dictionary<string, string?>())
             .Where(pair => EnvironmentName().IsMatch(pair.Key) && !string.IsNullOrEmpty(pair.Value))
             .Select(pair => $"$env:{pair.Key}={Quote(pair.Value!)}; "));
-        return prefix + BuildSilentPsCommand(executable, args) + "; $c=$LASTEXITCODE; " +
+        return prefix + Invocation(executable, args) + "; $c=$LASTEXITCODE; " +
             "if ($c -eq 0 -or $null -eq $c) { Write-Host ''; Write-Host 'ログインが完了しました。このウィンドウは自動的に閉じます…' -ForegroundColor Green; Start-Sleep -Seconds 2 " +
             "} else { Write-Host ''; Write-Host ('ログインに失敗しました (exit ' + $c + ')。Enter キーでこのウィンドウを閉じます。') -ForegroundColor Yellow; [void](Read-Host) }";
     }
