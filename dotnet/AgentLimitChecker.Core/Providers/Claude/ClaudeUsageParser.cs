@@ -90,7 +90,7 @@ internal static partial class ClaudeUsageParser
         return new(percent / 100, ParseReset(line, now));
     }
 
-    /// <summary>`resets` 以降の日時をミリ秒の UNIX 時刻にする。日付が無ければ現在に最も近い時刻、年が無ければ現在に最も近い年。解釈できなければ null。</summary>
+    /// <summary>`resets` 以降の日時をミリ秒の UNIX 時刻にする。日付が無ければ 1 時間前より後の最初の時刻、年が無ければ現在に最も近い年。解釈できなければ null。</summary>
     internal static double? ParseReset(string line, DateTimeOffset now)
     {
         if (ResetPattern().Match(line) is not { Success: true } match) return null;
@@ -120,14 +120,13 @@ internal static partial class ClaudeUsageParser
             return best;
         }
         // 表示は丸められるので、リセットの直後には過ぎた時刻が出る。後の時刻に限ると、翌日と誤る。
-        double? nearest = null;
+        var earliest = now.AddHours(-1).ToUnixTimeMilliseconds();
         for (var offset = -1; offset <= 1; offset++)
         {
             var date = localNow.Date.AddDays(offset);
-            if (Instant(zone, date.Year, date.Month, date.Day, hour, minute) is not { } instant) continue;
-            if (nearest is null || Math.Abs(instant - now.ToUnixTimeMilliseconds()) < Math.Abs(nearest.Value - now.ToUnixTimeMilliseconds())) nearest = instant;
+            if (Instant(zone, date.Year, date.Month, date.Day, hour, minute) is { } instant && instant > earliest) return instant;
         }
-        return nearest;
+        return null;
     }
 
     private static int MonthNumber(string name)
