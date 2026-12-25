@@ -20,6 +20,8 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
     /// <summary>Claude の結果を得た時刻。一度も得ていなければ 0。ミリ秒の UNIX 時刻。</summary>
     public long ClaudeFetchedAt { get; init; }
     public bool IsClaudeFetching { get; init; }
+    /// <summary>最後に成功した Claude の結果。周期で取り直さないため、失敗してもリセット通知の予約はこの値で保つ。</summary>
+    public ServiceResult? LastGoodClaude { get; init; }
     /// <summary>スナップショットを作った時刻。Claude のリセット時刻を過ぎたかの判定に使う。0 のときは過ぎたものとして扱わない。</summary>
     public long NowMilliseconds { get; init; }
     public IReadOnlyList<CodexAccount> DiscoveredCodexAccounts { get; init; } = [];
@@ -31,7 +33,7 @@ public sealed record ShellSnapshot(ServiceResult? Claude, IReadOnlyList<AccountR
     public bool CanCreateDefaultCodexHome => !DiscoveredCodexAccounts.Any(a => a.IsDefault);
 
     public NotificationSnapshot ToNotificationSnapshot() => new(
-        Claude is null ? null : new("claude", "Claude", Claude.Ok, Claude.Data),
+        (Claude is { Ok: false } ? LastGoodClaude ?? Claude : Claude) is { } claude ? new("claude", "Claude", claude.Ok, claude.Data) : null,
         CodexAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray())
     {
         GrokAccounts = GrokAccounts.Select(a => new NotificationServiceSnapshot(a.Account.Id, a.DisplayName, a.Result.Ok, a.Result.Data)).ToArray()
@@ -70,7 +72,7 @@ public static class TrayPresentation
         "claude_unauthorized" or "codex_rpc_error" or "codex_home_missing" => "login required",
         "grok_unauthorized" => "login required",
         "claude_cli_missing" or "codex_cli_missing" or "grok_cli_missing" => "CLI missing",
-        "codex_timeout" or "claude_timeout" or "grok_timeout" => "timeout",
+        "codex_timeout" or "grok_timeout" => "timeout",
         "claude_usage_not_local" => "stopped",
         _ => "error"
     };

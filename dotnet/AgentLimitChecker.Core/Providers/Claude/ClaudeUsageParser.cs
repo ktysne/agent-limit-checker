@@ -8,7 +8,7 @@ namespace AgentLimitChecker.Core.Providers.Claude;
 internal static partial class ClaudeUsageParser
 {
     internal const string NotLocalCode = "claude_usage_not_local";
-    internal const string NotLocalMessage = "Claude Code の /usage がローカルコマンドとして実行されませんでした。";
+    internal const string NotLocalMessage = "Claude Code の /usage がローカルコマンドとして実行されたことを確かめられませんでした。";
     private const string UnauthorizedMessage = "Claude Code にサブスクリプションでログインしていません。`claude auth login` でログインしてください。";
 
     private static readonly string[] MonthNames =
@@ -32,14 +32,13 @@ internal static partial class ClaudeUsageParser
         try { document = JsonDocument.Parse(stdout); }
         catch (JsonException)
         {
-            throw exitCode is 0 or null ? new ProviderException("claude_parse_error", "Claude Code の応答を解釈できません。")
+            throw exitCode is 0 or null ? new ProviderException(NotLocalCode, NotLocalMessage)
                 : CliError();
         }
         using (document)
         {
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) throw new ProviderException("claude_parse_error", "Claude Code の応答を解釈できません。");
-            if (!RanNoInference(root)) throw new ProviderException(NotLocalCode, NotLocalMessage);
+            if (root.ValueKind != JsonValueKind.Object || !RanNoInference(root)) throw new ProviderException(NotLocalCode, NotLocalMessage);
             if (exitCode is not (0 or null) || (root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True))
                 throw CliError();
             var body = root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.String ? result.GetString() ?? "" : "";
@@ -91,7 +90,7 @@ internal static partial class ClaudeUsageParser
         return new(percent / 100, ParseReset(line, now));
     }
 
-    /// <summary>`resets` 以降の日時をミリ秒の UNIX 時刻にする。日付が無ければ現在より後の最初の時刻、年が無ければ現在に最も近い年。解釈できなければ null。</summary>
+    /// <summary>`resets` 以降の日時をミリ秒の UNIX 時刻にする。日付が無ければ現在に最も近い時刻、年が無ければ現在に最も近い年。解釈できなければ null。</summary>
     internal static double? ParseReset(string line, DateTimeOffset now)
     {
         if (ResetPattern().Match(line) is not { Success: true } match) return null;
@@ -120,12 +119,15 @@ internal static partial class ClaudeUsageParser
             }
             return best;
         }
-        for (var offset = 0; offset < 3; offset++)
+        // 表示は丸められるので、リセットの直後には過ぎた時刻が出る。後の時刻に限ると、翌日と誤る。
+        double? nearest = null;
+        for (var offset = -1; offset <= 1; offset++)
         {
             var date = localNow.Date.AddDays(offset);
-            if (Instant(zone, date.Year, date.Month, date.Day, hour, minute) is { } instant && instant > now.ToUnixTimeMilliseconds()) return instant;
+            if (Instant(zone, date.Year, date.Month, date.Day, hour, minute) is not { } instant) continue;
+            if (nearest is null || Math.Abs(instant - now.ToUnixTimeMilliseconds()) < Math.Abs(nearest.Value - now.ToUnixTimeMilliseconds())) nearest = instant;
         }
-        return null;
+        return nearest;
     }
 
     private static int MonthNumber(string name)

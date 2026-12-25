@@ -32,6 +32,7 @@ public sealed class ShellController : IDisposable
     private IReadOnlyList<GrokAccount> discoveredGrokAccounts = [];
     private HashSet<string> knownHomes = [];
     private long fetchedAt;
+    private ServiceResult? lastGoodClaude;
     private long claudeFetchedAt;
     private long? lastClaudeStartAt;
     private bool claudeFetching;
@@ -63,7 +64,7 @@ public sealed class ShellController : IDisposable
             .ToDictionary(k => k[6..], _ => true, StringComparer.Ordinal)))
         {
             DiscoveredCodexAccounts = discoveredAccounts, GrokAccounts = grokAccounts, DiscoveredGrokAccounts = discoveredGrokAccounts,
-            ClaudeFetchedAt = claudeFetchedAt, IsClaudeFetching = claudeFetching, NowMilliseconds = runtime.NowMilliseconds
+            ClaudeFetchedAt = claudeFetchedAt, IsClaudeFetching = claudeFetching, LastGoodClaude = lastGoodClaude, NowMilliseconds = runtime.NowMilliseconds
         };
 
     private void Publish() => SnapshotChanged?.Invoke(BuildSnapshot());
@@ -313,6 +314,7 @@ public sealed class ShellController : IDisposable
             if (!visible)
             {
                 claude = null;
+                lastGoodClaude = null;
                 claudeFetchedAt = 0;
                 StopWatcher("claude");
                 notify(BuildSnapshot().ToNotificationSnapshot());
@@ -384,6 +386,7 @@ public sealed class ShellController : IDisposable
             if (settings.Load().ShowClaude && generation == visibilityGenerations.GetValueOrDefault("claude"))
             {
                 claude = result;
+                if (result.Ok) lastGoodClaude = result;
                 claudeFetchedAt = runtime.NowMilliseconds;
             }
             notify(BuildSnapshot().ToNotificationSnapshot());
@@ -538,7 +541,12 @@ public sealed class ShellController : IDisposable
         // ログインの完了より前に始まった取得は古い資格情報で動いているので、その結果は反映せず、完了を待ってから取り直す。
         if (watch.Account is null)
         {
-            lock (gate) visibilityGenerations["claude"] = visibilityGenerations.GetValueOrDefault("claude") + 1;
+            lock (gate)
+            {
+                visibilityGenerations["claude"] = visibilityGenerations.GetValueOrDefault("claude") + 1;
+                // 別のアカウントでログインした場合に、前のアカウントのリセットを通知しない。
+                lastGoodClaude = null;
+            }
             await RefreshClaudeAsync(throttled: false).ConfigureAwait(false);
         }
         else

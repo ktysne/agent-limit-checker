@@ -44,10 +44,9 @@ public sealed class PopoverPresentationTests
         Assert.Equal(expected, PopoverPresentation.ErrorHint(code));
 
     [Theory]
-    [InlineData("claude_usage_not_local", "Claude Code の /usage が通常の問い合わせとして実行されたため、取得を止めました。アプリを再起動するまで再開しません。")]
-    [InlineData("claude_unauthorized", "🔑 ボタンか `claude auth login` でサブスクリプションにログインしてください。完了すると自動で更新します。")]
+    [InlineData("claude_usage_not_local", "Claude Code の /usage が通常の問い合わせとして実行された可能性があるため、取得を止めました。アプリを再起動するまで再開しません。")]
+    [InlineData("claude_unauthorized", "🔑 ボタンからサブスクリプションにログインすると自動で更新します。ターミナルで `claude auth login` を実行した場合は、「今すぐ更新」を選んでください。")]
     [InlineData("claude_cli_missing", "Claude Code CLI が見つかりません。PATH に追加するか CLAUDE_PATH に実行ファイルパスを設定してください。")]
-    [InlineData("claude_timeout", "")]
     [InlineData("claude_cli_error", "")]
     public void Claudeのエラーに対応する案内を表示する(string code, string expected) =>
         Assert.Equal(expected, PopoverPresentation.ErrorHint(code));

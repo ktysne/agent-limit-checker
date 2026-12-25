@@ -278,7 +278,7 @@ public sealed partial class ShellControllerTests
         var duplicate = h.Controller.RefreshNowAsync();
         Assert.False(duplicate.IsCompleted);
         Assert.Equal(3, count);
-        claude.SetException(new ProviderException("claude_timeout", "timeout"));
+        claude.SetException(new ProviderException("claude_cli_error", "failed"));
         first.SetException(new ProviderException("codex_timeout", "timeout"));
         second.SetResult(Usage(.9));
         await duplicate;
@@ -286,7 +286,7 @@ public sealed partial class ShellControllerTests
         await refresh;
         var snapshot = h.Controller.Snapshot;
         Assert.False(snapshot.IsPolling);
-        Assert.Equal("claude_timeout", snapshot.Claude!.Error!.Code);
+        Assert.Equal("claude_cli_error", snapshot.Claude!.Error!.Code);
         Assert.False(snapshot.CodexAccounts[0].Result.Ok);
         Assert.True(snapshot.CodexAccounts[1].Result.Ok);
         Assert.Equal(h.Runtime.NowMilliseconds, snapshot.FetchedAt);

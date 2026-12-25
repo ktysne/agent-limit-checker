@@ -20,7 +20,7 @@ public sealed class ClaudeProvider : IDisposable
     private readonly object gate = new();
     private ICodexProcess? current;
     private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    // 推論が走ったと判断した後は、アプリを再起動するまで CLI を起動しない。
+    // 推論が無かったと確かめられない応答の後は、アプリを再起動するまで CLI を起動しない。
     private bool notLocal;
     private bool disposed;
 
@@ -142,8 +142,9 @@ public sealed class ClaudeProvider : IDisposable
             var finished = Task.WhenAll(exited.Task, child.OutputDrained);
             await Task.WhenAny(finished, stopped.Task, delay(CliTimeout, cancel.Token)).ConfigureAwait(false);
             lock (gate) if (disposed) throw Stopped();
-            if (!finished.IsCompleted) throw new ProviderException("claude_timeout", "Claude Code の応答がタイムアウトしました。");
-            if (ioFailed) throw new ProviderException("claude_cli_error", "Claude Code の入出力でエラーが発生しました。");
+            // 打ち切った実行と読み切れなかった応答は、推論が走っていた可能性を否定できない。
+            if (!finished.IsCompleted) throw new ProviderException(ClaudeUsageParser.NotLocalCode, "Claude Code の応答がタイムアウトしました。");
+            if (ioFailed) throw new ProviderException(ClaudeUsageParser.NotLocalCode, "Claude Code の入出力でエラーが発生しました。");
             string text;
             lock (output) text = output.ToString();
             return ClaudeUsageParser.Parse(text, exited.Task.Result, now());

@@ -86,9 +86,9 @@ public static class PopoverPresentation
     public static string ErrorHint(string? code) => code switch
     {
         "codex_rpc_error" => "🔑 ボタンを押すと再ログインできます。完了すると自動で復帰します。",
-        "claude_unauthorized" => "🔑 ボタンか `claude auth login` でサブスクリプションにログインしてください。完了すると自動で更新します。",
+        "claude_unauthorized" => "🔑 ボタンからサブスクリプションにログインすると自動で更新します。ターミナルで `claude auth login` を実行した場合は、「今すぐ更新」を選んでください。",
         "claude_cli_missing" => "Claude Code CLI が見つかりません。PATH に追加するか CLAUDE_PATH に実行ファイルパスを設定してください。",
-        "claude_usage_not_local" => "Claude Code の /usage が通常の問い合わせとして実行されたため、取得を止めました。アプリを再起動するまで再開しません。",
+        "claude_usage_not_local" => "Claude Code の /usage が通常の問い合わせとして実行された可能性があるため、取得を止めました。アプリを再起動するまで再開しません。",
         "codex_cli_missing" => "PowerShell で `npm i -g @openai/codex` を実行してください。",
         "codex_home_missing" => "🔑 ボタンで codex login を実行すると ~/.codex が作成され、完了すると自動で復帰します。",
         "grok_unauthorized" => "ログインすると次の更新で自動で復帰します。",

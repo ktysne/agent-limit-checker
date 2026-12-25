@@ -198,14 +198,14 @@ public sealed partial class ShellControllerTests
     {
         using var h = new Harness();
         var probe = ClaudeProbeFor(h, manual: false);
-        probe.FailWith = id => id == 1 ? new ProviderException("claude_timeout", "timeout") : null;
+        probe.FailWith = id => id == 1 ? new ProviderException("claude_cli_error", "failed") : null;
         await h.Controller.OnDetailsOpenedAsync();
         h.Runtime.NowMilliseconds += 59_000;
 
         await h.Controller.OnDetailsOpenedAsync();
 
         Assert.Equal(1, probe.Started);
-        Assert.Equal("claude_timeout", h.Controller.Snapshot.Claude!.Error!.Code);
+        Assert.Equal("claude_cli_error", h.Controller.Snapshot.Claude!.Error!.Code);
 
         h.Runtime.NowMilliseconds += 1_000;
         await h.Controller.OnDetailsOpenedAsync();
@@ -513,6 +513,35 @@ public sealed partial class ShellControllerTests
         Assert.Equal(.5, snapshot.Claude!.Data!.FiveHour!.Utilization);
         Assert.Equal(1_030_000, h.Notifications[^1].Claude!.Usage!.FiveHour!.ResetsAt);
         Assert.Equal(1_030_000, snapshot.NowMilliseconds);
+    }
+
+    [Fact]
+    public async Task 取得に成功した後の失敗ではリセット通知の予約を消さず_非表示にしたら消す()
+    {
+        NtfyResetNotifier? notifier = null;
+        using var h = new Harness(snapshot => notifier!.Update(snapshot));
+        var timers = new List<NotifierTimer>();
+        notifier = new NtfyResetNotifier(() => h.Settings.Load(), (_, _, _) => Task.FromResult(new NtfySendResult(null, null)),
+            () => h.Runtime.NowMilliseconds, (callback, delay) => { var timer = new NotifierTimer(callback, delay); timers.Add(timer); return timer; },
+            _ => { }, _ => { }, _ => { });
+        using var notifierLifetime = notifier;
+        h.Controller.SetNtfySettings(new JsonObject { ["topicUrl"] = "https://ntfy.sh/test", ["notifyFiveHour"] = true });
+        var resetAt = h.Runtime.NowMilliseconds + 10 * Minute;
+        h.ClaudeFetch = () => Task.FromResult(new UsageSnapshot(new(.5, resetAt), null, [], null, null, null));
+        h.CodexFetch = _ => Task.FromResult(new UsageSnapshot(null, null, [], null, null, null));
+        await h.Controller.StartAsync();
+        await h.Controller.OnDetailsOpenedAsync();
+        Assert.Single(timers, t => t.IsActive);
+
+        h.Runtime.NowMilliseconds += Minute;
+        h.ClaudeFetch = () => Task.FromException<UsageSnapshot>(new ProviderException("claude_cli_error", "failed"));
+        await h.Controller.OnDetailsOpenedAsync();
+
+        Assert.False(h.Controller.Snapshot.Claude!.Ok);
+        Assert.Single(timers, t => t.IsActive);
+
+        await h.Controller.SetClaudeVisible(false);
+        Assert.DoesNotContain(timers, t => t.IsActive);
     }
 
     [Fact]

@@ -36,7 +36,6 @@ public sealed class TrayPresentationTests
     [InlineData("claude_cli_missing", "CLI missing")]
     [InlineData("claude_usage_not_local", "stopped")]
     [InlineData("claude_cli_error", "error")]
-    [InlineData("claude_parse_error", "error")]
     [InlineData("claude_usage_unavailable", "error")]
     [InlineData("codex_cli_missing", "CLI missing")]
     [InlineData("codex_rpc_error", "login required")]
@@ -46,7 +45,6 @@ public sealed class TrayPresentationTests
     [InlineData("grok_cli_missing", "CLI missing")]
     [InlineData("grok_timeout", "timeout")]
     [InlineData("grok_rpc_error", "error")]
-    [InlineData("claude_timeout", "timeout")]
     [InlineData("unknown", "error")]
     public void ErrorSummariesMatchElectron(string code, string expected) => Assert.Equal(expected, TrayPresentation.ErrorSummary(new(code, "ignored")));
 

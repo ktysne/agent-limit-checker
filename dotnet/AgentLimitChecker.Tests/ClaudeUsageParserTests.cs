@@ -115,13 +115,13 @@ public sealed class ClaudeUsageParserTests
 
     [Theory]
     [InlineData("resets 8pm (Asia/Tokyo)", "2026-12-25T11:00:00Z")]
-    [InlineData("resets 1pm (Asia/Tokyo)", "2026-12-26T04:00:00Z")]
-    [InlineData("resets 2pm (Asia/Tokyo)", "2026-12-26T05:00:00Z")]
-    [InlineData("resets 1:59pm (Asia/Tokyo)", "2026-12-26T04:59:00Z")]
+    [InlineData("resets 1pm (Asia/Tokyo)", "2026-12-25T04:00:00Z")]
+    [InlineData("resets 2pm (Asia/Tokyo)", "2026-12-25T05:00:00Z")]
+    [InlineData("resets 1:59pm (Asia/Tokyo)", "2026-12-25T04:59:00Z")]
     [InlineData("resets 2:01pm (Asia/Tokyo)", "2026-12-25T05:01:00Z")]
     [InlineData("resets 12am (Asia/Tokyo)", "2026-12-25T15:00:00Z")]
-    [InlineData("resets 12pm (Asia/Tokyo)", "2026-12-26T03:00:00Z")]
-    public void 日付の無いリセット時刻は現在より後の最初のその時刻にする(string text, string expected) =>
+    [InlineData("resets 12pm (Asia/Tokyo)", "2026-12-25T03:00:00Z")]
+    public void 日付の無いリセット時刻は現在に最も近いその時刻にする(string text, string expected) =>
         Assert.Equal(Ms(expected), ClaudeUsageParser.ParseReset(text, Now));
 
     [Theory]
@@ -202,11 +202,11 @@ public sealed class ClaudeUsageParserTests
     [InlineData("not json SECRET")]
     [InlineData("[1,2]")]
     [InlineData("\"text\"")]
-    public void JSONとして読めない応答は解析エラーにし_生の出力を文言に含めない(string stdout)
+    public void JSONとして読めない応答は推論の有無を確かめられないので取得を止め_生の出力を文言に含めない(string stdout)
     {
         var error = Assert.IsAssignableFrom<ProviderException>(Record.Exception(() => ClaudeUsageParser.Parse(stdout, 0, Now)));
 
-        Assert.Equal("claude_parse_error", error.Code);
+        Assert.Equal("claude_usage_not_local", error.Code);
         Assert.DoesNotContain("SECRET", error.Message);
     }
 

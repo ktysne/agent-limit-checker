@@ -194,15 +194,19 @@ public sealed class ClaudeProviderTests
     }
 
     [Fact]
-    public async Task 終了しなければ30秒で打ち切り_子プロセスを終了させる()
+    public async Task 終了しなければ30秒で打ち切り_子プロセスを終了させ_以後は起動しない()
     {
         var child = new FakeClaudeProcess();
         var delays = new List<TimeSpan>();
-        using var provider = Provider(_ => child, delay: (span, _) => { delays.Add(span); return Task.CompletedTask; });
+        var started = 0;
+        using var provider = Provider(_ => { started++; return child; }, delay: (span, _) => { delays.Add(span); return Task.CompletedTask; });
 
         var error = await FailureOf(Fetch(provider));
+        var second = await FailureOf(Fetch(provider));
 
-        Assert.Equal("claude_timeout", error.Code);
+        Assert.Equal("claude_usage_not_local", error.Code);
+        Assert.Equal("claude_usage_not_local", second.Code);
+        Assert.Equal(1, started);
         Assert.Equal(TimeSpan.FromSeconds(30), Assert.Single(delays));
         Assert.True(child.Disposed);
     }
@@ -244,15 +248,18 @@ public sealed class ClaudeProviderTests
     }
 
     [Fact]
-    public async Task 出力の入出力エラーはCLIのエラーにする()
+    public async Task 出力を読み切れなければ推論の有無を確かめられないので_以後は起動しない()
     {
-        var child = new FakeClaudeProcess
+        var started = 0;
+        using var provider = Provider(_ =>
         {
-            OnStartReading = p => { p.Fail(); p.CompleteOutput(); p.Exit(0); }
-        };
-        using var provider = Provider(_ => child);
+            started++;
+            return new FakeClaudeProcess { OnStartReading = p => { p.Fail(); p.CompleteOutput(); p.Exit(0); } };
+        });
 
-        Assert.Equal("claude_cli_error", (await FailureOf(Fetch(provider))).Code);
+        Assert.Equal("claude_usage_not_local", (await FailureOf(Fetch(provider))).Code);
+        Assert.Equal("claude_usage_not_local", (await FailureOf(Fetch(provider))).Code);
+        Assert.Equal(1, started);
     }
 
     [Fact]
@@ -302,6 +309,7 @@ public sealed class ClaudeProviderTests
                     "ok" => new FakeClaudeProcess().Replies(Json(UsageBody)),
                     "loggedOut" => new FakeClaudeProcess().Replies(Json("Estimated cost: $0.0000\n")),
                     "exit" => new FakeClaudeProcess().Replies("", 1),
+                    "notJson" => new FakeClaudeProcess().Replies("hello", 0),
                     "inference" => new FakeClaudeProcess().Replies(Json(UsageBody, turns: 2, cost: "0.1")),
                     _ => throw new InvalidOperationException()
                 };
@@ -309,7 +317,7 @@ public sealed class ClaudeProviderTests
             var latched = false;
             for (var step = 0; step < 15; step++)
             {
-                var kind = new[] { "ok", "loggedOut", "exit", "inference" }[random.Next(4)];
+                var kind = new[] { "ok", "loggedOut", "exit", "notJson", "inference" }[random.Next(5)];
                 plan.Enqueue(kind);
                 var before = started;
                 var wasLatched = latched;

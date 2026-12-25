@@ -64,7 +64,7 @@ public sealed class PopoverViewModelTests
     [Fact]
     public void 取得に失敗した結果や未取得のときは時点を出さない()
     {
-        var failed = ClaudeCard(Snapshot(new(false, Error: new("claude_timeout", "timeout")), Now - 1000));
+        var failed = ClaudeCard(Snapshot(new(false, Error: new("claude_cli_error", "failed")), Now - 1000));
         var never = ClaudeCard(Snapshot(null));
 
         Assert.Equal("", failed.Caption);
@@ -120,7 +120,7 @@ public sealed class PopoverViewModelTests
         var unauthorized = new ServiceResult(false, Error: new("claude_unauthorized", "not logged in"));
         var waiting = ClaudeCard(Snapshot(unauthorized, loggingIn: true));
         var idle = ClaudeCard(Snapshot(unauthorized));
-        var timeout = ClaudeCard(Snapshot(new(false, Error: new("claude_timeout", "timeout")), loggingIn: true));
+        var timeout = ClaudeCard(Snapshot(new(false, Error: new("claude_cli_error", "failed")), loggingIn: true));
 
         Assert.Equal("⟳ ログイン待機中…", waiting.ErrorTitle);
         Assert.Equal("⚠ 取得失敗", idle.ErrorTitle);
