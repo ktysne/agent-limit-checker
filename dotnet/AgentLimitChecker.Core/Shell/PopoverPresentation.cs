@@ -48,12 +48,14 @@ public static class PopoverPresentation
     public static DateTimeOffset Local(double milliseconds, TimeZoneInfo? zone = null) =>
         TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds((long)milliseconds), zone ?? TimeZoneInfo.Local);
 
-    public static string CloudExpiry(double? expiresAt, double now)
+    public const string ExpiredResetText = "リセット時刻を過ぎました。更新してください";
+
+    /// <summary>取得した時刻を「14:32 時点」の形にする。当日でなければ「12/24 14:32 時点」。</summary>
+    public static string FetchedAtLabel(long fetchedAt, double now, TimeZoneInfo? zone = null)
     {
-        if (expiresAt is not { } expiry || !double.IsFinite(expiry)) return "";
-        if (expiry <= now) return "失効済み";
-        var hours = (long)Math.Floor((expiry - now) / 3_600_000);
-        return $"あと {hours / 24}日{hours % 24}時間 ({Local(expiry).ToString("M/d H:mm", Japanese)} 失効)";
+        var fetched = Local(fetchedAt, zone);
+        var sameDay = fetched.Date == Local(now, zone).Date;
+        return fetched.ToString(sameDay ? "HH:mm" : "M/d HH:mm", CultureInfo.InvariantCulture) + " 時点";
     }
 
     public static string? Credit(double? amount, string? currency, bool allowZero = false)
@@ -83,9 +85,10 @@ public static class PopoverPresentation
 
     public static string ErrorHint(string? code) => code switch
     {
-        "claude_credentials_missing" or "codex_rpc_error" => "🔑 ボタンを押すと再ログインできます。完了すると自動で復帰します。",
-        "claude_unauthorized" => "OAuth トークンが無効です。🔑 ボタンから再ログインすると自動で復帰します。",
-        "claude_refresh_token_missing" => "refresh token がありません。🔑 ボタンから再ログインすると自動で復帰します。",
+        "codex_rpc_error" => "🔑 ボタンを押すと再ログインできます。完了すると自動で復帰します。",
+        "claude_unauthorized" => "🔑 ボタンからサブスクリプションにログインすると自動で更新します。ターミナルで `claude auth login` を実行した場合は、「今すぐ更新」を選んでください。",
+        "claude_cli_missing" => "Claude Code CLI が見つかりません。PATH に追加するか CLAUDE_PATH に実行ファイルパスを設定してください。",
+        "claude_usage_not_local" => "Claude Code の /usage が通常の問い合わせとして実行された可能性があるため、取得を止めました。アプリを再起動するまで再開しません。",
         "codex_cli_missing" => "PowerShell で `npm i -g @openai/codex` を実行してください。",
         "codex_home_missing" => "🔑 ボタンで codex login を実行すると ~/.codex が作成され、完了すると自動で復帰します。",
         "grok_unauthorized" => "ログインすると次の更新で自動で復帰します。",

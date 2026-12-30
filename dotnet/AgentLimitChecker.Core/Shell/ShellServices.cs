@@ -63,7 +63,7 @@ public sealed class RegistryAutoLaunchService(
 
 public interface ILoginLauncher
 {
-    bool Start(string target, CodexAccount? account, bool silent);
+    bool Start(string target, CodexAccount? account);
 }
 
 public interface IShellRuntime

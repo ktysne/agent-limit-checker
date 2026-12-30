@@ -215,7 +215,10 @@ public partial class App : System.Windows.Application
             previousSnapshot.Settings.HiddenGrokAccounts.SequenceEqual(snapshot.Settings.HiddenGrokAccounts) &&
             previousSnapshot.ShowClaude == snapshot.ShowClaude &&
             previousSnapshot.Settings.HiddenCodexAccounts.SequenceEqual(snapshot.Settings.HiddenCodexAccounts) &&
-            previousSnapshot.Claude == snapshot.Claude && previousSnapshot.AutoLaunchEnabled == snapshot.AutoLaunchEnabled &&
+            previousSnapshot.Claude == snapshot.Claude && previousSnapshot.ClaudeFetchedAt == snapshot.ClaudeFetchedAt &&
+            previousSnapshot.IsClaudeFetching == snapshot.IsClaudeFetching &&
+            TrayPresentation.ClaudeUtilization(previousSnapshot) == TrayPresentation.ClaudeUtilization(snapshot) &&
+            previousSnapshot.AutoLaunchEnabled == snapshot.AutoLaunchEnabled &&
             previousSnapshot.Settings.PollingIntervalSec == snapshot.Settings.PollingIntervalSec) return;
         _lastTraySnapshot = snapshot;
         try

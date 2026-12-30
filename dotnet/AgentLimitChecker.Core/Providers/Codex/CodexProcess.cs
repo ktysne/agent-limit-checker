@@ -20,6 +20,8 @@ internal interface ICodexProcess : IDisposable
     void WriteLine(string line);
     /// <summary>標準入力を閉じて子プロセスへ EOF を伝える。プロセスは終了させない。</summary>
     void CloseInput() { }
+    /// <summary>標準出力を最後まで読み終えたときに完了する。Exited は最後の Output より先に届きうるため、全行が要るときはこれも待つ。</summary>
+    Task OutputDrained => Task.CompletedTask;
 }
 
 internal sealed class CodexProcess : ICodexProcess
@@ -33,6 +35,8 @@ internal sealed class CodexProcess : ICodexProcess
     private readonly StreamReader reader;
     private readonly StreamReader errorReader;
     private int disposed;
+    private Task outputDrained = Task.CompletedTask;
+    public Task OutputDrained => outputDrained;
     public bool HasExited => Volatile.Read(ref disposed) != 0 || process.HasExited;
     public event Action<string>? Output;
     public event Action<int?>? Exited;
@@ -123,7 +127,7 @@ internal sealed class CodexProcess : ICodexProcess
 
     public void StartReading()
     {
-        _ = PumpOutputAsync();
+        outputDrained = PumpOutputAsync();
         _ = DrainErrorAsync();
         _ = WatchExitAsync();
     }

@@ -122,9 +122,7 @@ Node は中間 CA を自分では取得しないので、`tools/release-site.js`
 | `CODEX_HOME` | Codex の既定ホームを指定し、ホーム探索にも追加します。 |
 | `GROK_PATH` | Grok Build CLI の実行ファイルを指定します。 |
 | `GROK_HOME` | Grok Build の既定ホームを指定し、ホーム探索にも追加します。 |
-| `CLAUDE_CONFIG_DIR` | Claude の `.credentials.json` がある設定フォルダーを指定します。 |
-| `CLAUDE_OAUTH_TOKEN_ENDPOINT` | Claude OAuth の更新先を開発用に上書きします。 |
-| `CLAUDE_OAUTH_CLIENT_ID` | Claude OAuth のクライアント ID を開発用に上書きします。 |
+| `CLAUDE_CONFIG_DIR` | Claude CLI の設定フォルダーを指定します。CLI に渡すほか、ログインの完了を `.credentials.json` の更新時刻と長さで検知するために使います。 |
 | `AGENT_LIMIT_CHECKER_UPDATE_MANIFEST_URL` | 更新 manifest の取得先を上書きします。有効な開発用 URL は localhost です。 |
 
 発行スクリプトは manifest 契約テスト用に `AGENT_LIMIT_CHECKER_TEST_MANIFEST_PATH` と `AGENT_LIMIT_CHECKER_TEST_MANIFEST_VERSION` を設定します。
